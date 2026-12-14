@@ -1,7 +1,7 @@
 /* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
 (function () {
   'use strict';
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
   var C = window.Core;
 
   // ---------- Utilidades ----------
@@ -58,7 +58,7 @@
   // ---------- Estado ----------
   var S = {
     catalog: null, template: null, stock: null, index: C.buildIndex([]), events: [], places: [], place: '',
-    settings: { device: '', person: '', sound: true, fast: false, bigQty: 30, showBsale: false }, deviceId: ''
+    settings: { device: '', sound: true, fast: false, bigQty: 30, showBsale: false }, deviceId: ''
   };
   var totalsCache = null;
   function sortEvents() { S.events.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; }); totalsCache = null; }
@@ -119,16 +119,16 @@
   // ---------- Lugares ----------
   function renderPlaces() {
     var sel = $('placeSel');
-    sel.innerHTML = '<option value="">— elige lugar —</option>' + S.places.map(function (p) {
+    sel.innerHTML = '<option value="">— elige sector —</option>' + S.places.map(function (p) {
       return '<option' + (p === S.place ? ' selected' : '') + '>' + esc(p) + '</option>';
     }).join('');
     var lp = $('logPlace'), cur = lp.value;
-    lp.innerHTML = '<option value="">Todos los lugares</option>' + placesInUse().map(function (p) { return '<option' + (p === cur ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('');
+    lp.innerHTML = '<option value="">Todos los sectores</option>' + placesInUse().map(function (p) { return '<option' + (p === cur ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('');
     $('placeList').innerHTML = S.places.map(function (p, i) {
       var n = C.activeEvents(S.events).filter(function (e) { return e.lugar === p; }).length;
       return '<li><span>' + esc(p) + ' <small class="muted">(' + n + ' registros)</small></span>' +
         '<span><button class="ghost small" data-ren="' + i + '">Renombrar</button> <button class="ghost small" data-del="' + i + '">Quitar</button></span></li>';
-    }).join('') || '<li class="muted">Aún no hay lugares. Agrega por ejemplo "Bodega A", "Bodega B" y "Tienda".</li>';
+    }).join('') || '<li class="muted">Aún no hay sectores. Agrega por ejemplo "Bodega A", "Bodega B" y "Tienda".</li>';
     updateStatus();
   }
   function placesInUse() {
@@ -140,7 +140,7 @@
 
   // ---------- Estado visible ----------
   function updateStatus() {
-    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(S.catalog.items.length) + ' SKU' + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.template ? ' · falta plantilla' : '') + (!S.stock ? ' · falta stock' : '')) : 'Sin archivos de Bsale';
+    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(S.catalog.items.length) + ' SKU' + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.template ? ' · falta plantilla' : '')) : 'Sin archivos de Bsale';
     var n = S.place ? C.activeEvents(S.events).filter(function (e) { return e.lugar === S.place; }).reduce(function (a, e) { return a + e.cantidad; }, 0) : 0;
     $('stPlace').textContent = S.place ? (S.place + ': ' + fmt(n) + ' unidades') : '';
     $('noPlaceWarn').classList.toggle('hidden', !!S.place);
@@ -153,8 +153,8 @@
   function handleCode(raw, source) {
     var code = C.norm(raw);
     if (!code) return;
-    if (!S.place) { beep('error'); alertBox('Falta el lugar', 'Elige en qué lugar estás antes de escanear.', function () { $('placeSel').focus(); }); return; }
-    if (!S.catalog) { beep('error'); alertBox('Faltan archivos', 'Carga los archivos de Bsale en Configuración.'); return; }
+    if (!S.place) { beep('error'); alertBox('Falta el sector', 'Elige arriba en qué sector estás antes de escanear.', function () { $('placeSel').focus(); }); return; }
+    if (!S.catalog) { beep('error'); alertBox('Falta la plantilla', 'Carga la plantilla de Toma de inventario de Bsale en Ajustes.'); return; }
     var r = C.lookup(S.index, code);
     if (r.kind === 'exact') {
       beep('ok');
@@ -164,9 +164,28 @@
       beep('choose');
       chooseItem(r, code);
     } else {
+      // Sin coincidencia por código: probar por nombre (lo escrito puede ser parte del nombre).
+      var byName = C.searchText(S.index, String(raw), 60);
+      if (byName.length === 1) { beep('ok'); askQty(byName[0], '', 'búsqueda: ' + String(raw).trim()); return; }
+      if (byName.length > 1) { beep('choose'); chooseItem({ reason: 'nombre', options: byName, code: String(raw).trim() }, String(raw).trim()); return; }
       beep('error');
       notFound(code);
     }
+  }
+
+  // Resultados en vivo mientras se escribe (código, SKU o nombre).
+  var liveTimer, liveItems = [];
+  function hideLive() { clearTimeout(liveTimer); liveItems = []; $('liveResults').innerHTML = ''; $('liveResults').classList.add('hidden'); }
+  function renderLive(q) {
+    q = String(q || '').trim();
+    if (q.length < 2 || !S.catalog) { hideLive(); return; }
+    var r = C.lookup(S.index, q), seen = {}, list = [];
+    (r.kind === 'exact' ? [r.item] : r.options).concat(C.searchText(S.index, q, 40)).forEach(function (it) { if (it && !seen[it.sku]) { seen[it.sku] = 1; list.push(it); } });
+    liveItems = list.slice(0, 40);
+    var box = $('liveResults');
+    box.innerHTML = liveItems.length ? '<div class="live-head">' + liveItems.length + (liveItems.length === 40 ? '+' : '') + ' resultados · Enter busca el código exacto</div>' + liveItems.map(optionRow).join('')
+      : '<div class="live-head">Sin resultados para "' + esc(q) + '"</div>';
+    box.classList.remove('hidden');
   }
 
   function itemCard(it, code) {
@@ -177,15 +196,15 @@
       '<div class="item-name">' + esc(it.producto) + '</div>' +
       (it.variante ? '<div class="item-variant">' + esc(it.variante) + '</div>' : '') +
       '<div class="item-codes">SKU <b>' + esc(it.sku) + '</b>' + (it.barcode && it.barcode !== it.sku ? ' · Código ' + esc(it.barcode) : '') + (code && code !== it.sku && code !== it.barcode ? ' · Leído ' + esc(code) : '') + '</div>' +
-      '<div class="item-stats">' + (S.settings.showBsale ? '<span>Bsale: <b>' + fmt(it.stock) + '</b>' + (it.porDespachar ? ' (por despachar ' + fmt(it.porDespachar) + ')' : '') + '</span>' : '') +
+      '<div class="item-stats">' + (S.settings.showBsale && it.stock != null ? '<span>Bsale: <b>' + fmt(it.stock) + '</b>' + (it.porDespachar ? ' (por despachar ' + fmt(it.porDespachar) + ')' : '') + '</span>' : '') +
       '<span>Contado total: <b>' + fmt(t ? t.total : 0) + '</b></span><span>Aquí: <b>' + fmt(here) + '</b></span></div>' +
-      '<div class="muted small">Por lugar: ' + lugares + '</div></div>';
+      '<div class="muted small">Por sector: ' + lugares + '</div></div>';
   }
 
   function askQty(it, code, match) {
     openModal(
       '<h2>¿Cuántas unidades?</h2>' + itemCard(it, code) +
-      '<div class="place-badge">Lugar: <b>' + esc(S.place) + '</b></div>' +
+      '<div class="place-badge">SECTOR <b>' + esc(S.place) + '</b></div>' +
       '<div class="qty-row"><button class="qbtn" data-d="-1">−</button><input id="qtyIn" inputmode="numeric" pattern="[0-9]*" value="1" autocomplete="off"><button class="qbtn" data-d="1">+</button></div>' +
       '<div class="quick">' + [1, 2, 3, 4, 5, 6, 10, 12, 20, 24].map(function (n) { return '<button data-q="' + n + '">' + n + '</button>'; }).join('') + '</div>' +
       '<div id="qtyErr" class="err"></div>' +
@@ -225,18 +244,18 @@
   function optionRow(it, i) {
     var t = T().bySku[it.sku];
     return '<button class="opt" data-i="' + i + '"><span class="opt-name">' + esc(it.producto) + (it.variante ? ' — <b>' + esc(it.variante) + '</b>' : '') + '</span>' +
-      '<span class="opt-meta">SKU ' + esc(it.sku) + (it.barcode !== it.sku ? ' · Cód. ' + esc(it.barcode) : '') + (S.settings.showBsale ? ' · Bsale ' + fmt(it.stock) : '') + ' · Contado ' + fmt(t ? t.total : 0) + '</span></button>';
+      '<span class="opt-meta">SKU ' + esc(it.sku) + (it.barcode !== it.sku ? ' · Cód. ' + esc(it.barcode) : '') + (S.settings.showBsale && it.stock != null ? ' · Bsale ' + fmt(it.stock) : '') + ' · Contado ' + fmt(t ? t.total : 0) + '</span></button>';
   }
 
   function chooseItem(r, code) {
     var title = r.reason === 'variantes' ? 'Este código tiene ' + r.options.length + ' versiones. ¿Cuál es?' :
-      r.reason === 'repetido' ? 'Este código está en varios productos. ¿Cuál es?' : 'No hay coincidencia exacta. ¿Es alguno de estos?';
-    openModal('<h2>' + esc(title) + '</h2><p class="muted">Código leído: <b>' + esc(code) + '</b> · Lugar: <b>' + esc(S.place) + '</b></p>' +
+      r.reason === 'repetido' ? 'Este código está en varios productos. ¿Cuál es?' : r.reason === 'nombre' ? r.options.length + ' productos coinciden. ¿Cuál es?' : 'No hay coincidencia exacta. ¿Es alguno de estos?';
+    openModal('<h2>' + esc(title) + '</h2><p class="muted">' + (r.reason === 'nombre' ? 'Búsqueda' : 'Código leído') + ': <b>' + esc(code) + '</b> · Sector: <b>' + esc(S.place) + '</b></p>' +
       '<div class="opts">' + r.options.map(optionRow).join('') + '</div>' +
       '<div class="actions"><button class="ghost" id="cCancel">Cancelar</button><button class="ghost" id="cName">Buscar por nombre</button><button class="ghost" id="cNF">Ninguno: registrar como no encontrado</button></div>',
       function (card) {
         card.querySelectorAll('.opt').forEach(function (b) {
-          b.onclick = function () { var it = r.options[+b.dataset.i]; closeModal(); askQty(it, code, r.reason === 'parcial' ? 'parcial (elegido)' : 'variante (elegida)'); };
+          b.onclick = function () { var it = r.options[+b.dataset.i]; closeModal(); askQty(it, r.reason === 'nombre' ? '' : code, r.reason === 'parcial' ? 'parcial (elegido)' : r.reason === 'nombre' ? 'búsqueda: ' + code : 'variante (elegida)'); };
         });
         // No se enfoca ninguna opción: así un Enter del lector no elige una por accidente.
         card.setAttribute('tabindex', '-1'); card.focus();
@@ -258,7 +277,7 @@
   }
 
   function registerNotFound(code) {
-    openModal('<h2>Registrar sin producto</h2><p class="muted">Código: <b>' + esc(code || '(sin código)') + '</b> · Lugar: <b>' + esc(S.place) + '</b></p>' +
+    openModal('<h2>Registrar sin producto</h2><p class="muted">Código: <b>' + esc(code || '(sin código)') + '</b> · Sector: <b>' + esc(S.place) + '</b></p>' +
       '<label>Describe el producto <input id="nfNote" placeholder="Ej: Catan edición 2024, caja dañada"></label>' +
       '<label>Cantidad <input id="nfQty" inputmode="numeric" value="1"></label><div id="nfErr" class="err"></div>' +
       '<div class="actions"><button class="ghost" id="nfCancel">Cancelar</button><button class="primary" id="nfOk">Registrar</button></div>',
@@ -288,7 +307,7 @@
           res = C.searchText(S.index, $('sQ').value, 60);
           $('sRes').innerHTML = res.length ? res.map(optionRow).join('') : '<p class="muted">Sin resultados.</p>';
           $('sRes').querySelectorAll('.opt').forEach(function (b) {
-            b.onclick = function () { var it = res[+b.dataset.i]; closeModal(); askQty(it, code || '', code ? 'búsqueda por nombre (código no calzó)' : 'búsqueda por nombre'); };
+            b.onclick = function () { var it = res[+b.dataset.i]; closeModal(); askQty(it, code || '', code ? LEARN : 'búsqueda por nombre'); };
           });
         }
         $('sQ').oninput = run; $('sQ').focus(); run();
@@ -301,9 +320,9 @@
     var e = {
       id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: S.place,
       codigo: code || '', sku: it ? it.sku : '', barcode: it ? it.barcode : '', producto: it ? it.producto : '', variante: it ? it.variante : '',
-      cantidad: qty, match: match, nota: note || '', equipo: S.settings.device || '', persona: S.settings.person || '', deviceId: S.deviceId, v: VERSION
+      cantidad: qty, match: match, nota: note || '', equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION
     };
-    S.events.push(e); totalsCache = null;
+    S.events.push(e); totalsCache = null; if (e.match === LEARN) learnCodes();
     putEvents([e]).then(function () {
       setSaved(true, 'Guardado ' + e.local.slice(11));
       beep('save');
@@ -327,9 +346,9 @@
           var now = new Date();
           var a = { id: uid(), type: 'anulacion', anula: target.id, anulaN: desc, ts: now.toISOString(), local: localStamp(now), lugar: target.lugar,
             codigo: target.codigo, sku: target.sku, barcode: target.barcode, producto: target.producto, variante: target.variante, cantidad: 0,
-            equipo: S.settings.device || '', persona: S.settings.person || '', deviceId: S.deviceId, v: VERSION };
+            equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION };
           S.events.push(a); totalsCache = null;
-          putEvents([a]).then(function () { setSaved(true, 'Anulado ' + a.local.slice(11)); closeModal(); flash('Anulado: ' + desc, false); })
+          putEvents([a]).then(function () { if (target.match === LEARN) rebuildCatalog(); setSaved(true, 'Anulado ' + a.local.slice(11)); closeModal(); flash('Anulado: ' + desc, false); })
             .catch(function (err) { S.events = S.events.filter(function (x) { return x.id !== a.id; }); totalsCache = null; setSaved(false); alertBox('No se pudo anular', esc(err.message)); })
             .then(function () { renderRecent(); updateStatus(); renderTab(currentTab); renderPlaces(); });
         };
@@ -369,7 +388,7 @@
       if (e.type === 'anulacion') return '<tr class="void-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">ANULA: ' + esc(e.anulaN) + '</td><td></td></tr>';
       var dead = !!v[e.id];
       return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.match) + (e.equipo ? ' · ' + esc(e.equipo) : '') + (e.persona ? ' · ' + esc(e.persona) : '') + '</div></td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td><td>' +
+        '<div class="muted small">' + esc(e.match) + (e.equipo ? ' · ' + esc(e.equipo) : '') + '</div></td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td><td>' +
         (dead ? 'anulado' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</td></tr>';
     }).join('');
   }
@@ -379,20 +398,21 @@
     if (!S.catalog) { $('sumCards').innerHTML = '<p class="muted">Carga la planilla para ver el resumen.</p>'; $('sumTable').innerHTML = ''; return; }
     var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
     var counted = rep.resumen.filter(function (r) { return r.Estado !== 'NO CONTADO'; });
-    var diff = counted.filter(function (r) { return r.Diferencia !== 0; });
+    var diff = counted.filter(function (r) { return r.Diferencia !== 0 && r.Diferencia !== ''; });
     var unitsC = counted.reduce(function (a, r) { return a + r.Contado; }, 0);
-    var unitsB = S.catalog.items.reduce(function (a, it) { return a + it.stock; }, 0);
+    var unitsB = S.stock ? fmt(S.catalog.items.reduce(function (a, it) { return a + (it.stock || 0); }, 0)) : '—';
     var nf = rep.noEncontrados.reduce(function (a, r) { return a + r.Cantidad; }, 0);
-    $('sumCards').innerHTML = [
+    var cards = [
       ['SKU en catálogo', fmt(S.catalog.items.length)], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
-      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', fmt(unitsB)], ['Unidades no encontradas', fmt(nf)]
-    ].map(function (c) { return '<div class="card"><div class="card-n">' + c[1] + '</div><div class="card-l">' + c[0] + '</div></div>'; }).join('');
+      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', unitsB], ['Unidades no encontradas', fmt(nf)]
+    ].filter(function (c) { return S.stock || ['Sin contar con stock en Bsale', 'SKU con diferencia', 'Unidades en Bsale'].indexOf(c[0]) < 0; });
+    $('sumCards').innerHTML = cards.map(function (c) { return '<div class="card"><div class="card-n">' + c[1] + '</div><div class="card-l">' + c[0] + '</div></div>'; }).join('');
 
     var mode = $('sumMode').value, f = C.fold($('sumFilter').value.trim());
     var rows, cols;
     if (mode === 'notfound') { rows = rep.noEncontrados; cols = ['Código leído', 'Cantidad', 'Notas'].concat(rep.lugares); }
     else {
-      rows = mode === 'diff' ? diff : mode === 'counted' ? counted : mode === 'notcounted' ? rep.resumen.filter(function (r) { return r.Estado === 'NO CONTADO'; }) : rep.resumen;
+      rows = mode === 'diff' && S.stock ? diff : mode === 'diff' ? counted : mode === 'counted' ? counted : mode === 'notcounted' ? rep.resumen.filter(function (r) { return r.Estado === 'NO CONTADO'; }) : rep.resumen;
       cols = ['SKU', 'Producto', 'Variante', 'Stock Bsale', 'Contado', 'Diferencia'].concat(rep.lugares);
     }
     if (f) rows = rows.filter(function (r) { return C.fold(cols.map(function (c) { return r[c]; }).join(' ')).indexOf(f) >= 0; });
@@ -461,7 +481,7 @@
     XLSX.utils.book_append_sheet(wb, sheet(rep.resumen, ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar', 'Contado', 'Diferencia', 'Estado'].concat(L)), 'Resumen por SKU');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
-    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Lugar', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Coincidencia', 'Anula registro', 'Equipo', 'Persona', 'Nota', 'ID']), 'Registro');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Coincidencia', 'Anula registro', 'Equipo', 'Nota', 'ID']), 'Registro');
     var devices = {}; S.events.forEach(function (e) { devices[e.equipo || e.deviceId] = true; });
     var info = [
       { 'Dato': 'Generado', 'Valor': localStamp(new Date()) },
@@ -482,6 +502,20 @@
     var m = C.mergeCatalog(S.template, S.stock);
     S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
     S.index = C.buildIndex(S.catalog.items); totalsCache = null;
+    learnCodes();
+  }
+  // Códigos leídos que no estaban en Bsale y que se asociaron a un producto buscándolo por nombre:
+  // la próxima lectura del mismo código (en cualquier equipo que importe el conteo) lo reconoce directo.
+  var LEARN = 'búsqueda por nombre (código no calzó)';
+  function learnCodes() {
+    if (!S.catalog) return;
+    var bySku = {}, v = voidedSet();
+    S.catalog.items.forEach(function (it) { bySku[it.sku] = it; });
+    S.events.forEach(function (e) {
+      if (e.type === 'conteo' && e.match === LEARN && e.codigo && e.sku && !v[e.id] && bySku[e.sku] && !S.index.exact[e.codigo]) {
+        S.index.exact[e.codigo] = [bySku[e.sku]];
+      }
+    });
   }
   function readSheetRows(file) {
     return new Promise(function (res, rej) {
@@ -501,7 +535,7 @@
     var list = Array.prototype.slice.call(files), msgs = [], changed = false;
     function next() {
       if (!list.length) {
-        $('fileCatalog').value = '';
+        $('fileTemplate').value = ''; $('fileStock').value = '';
         if (!changed) { if (msgs.length) alertBox('Archivos', msgs.join('<br>')); return; }
         Promise.all([kvSet('template', S.template || null), kvSet('stock', S.stock || null)]).then(function () {
           rebuildCatalog(); renderCatalogInfo(); updateStatus();
@@ -534,15 +568,14 @@
     S.events.forEach(function (e) {
       if (e.type !== 'conteo') return;
       var k = e.deviceId || '?';
-      var d = by[k] = by[k] || { equipo: e.equipo || '(sin nombre)', personas: {}, n: 0, u: 0, first: e.local, last: e.local };
+      var d = by[k] = by[k] || { equipo: e.equipo || '(sin nombre)', n: 0, u: 0, first: e.local, last: e.local };
       if (!v[e.id]) { d.n++; d.u += e.cantidad; }
-      if (e.persona) d.personas[e.persona] = true;
       if (e.equipo) d.equipo = e.equipo;
       d.last = e.local;
     });
     var keys = Object.keys(by);
-    $('deviceTable').innerHTML = keys.length ? '<div class="table-wrap"><table><thead><tr><th>Equipo</th><th>Personas</th><th>Registros</th><th>Unidades</th><th>Desde</th><th>Hasta</th></tr></thead><tbody>' +
-      keys.map(function (k) { var d = by[k]; return '<tr><td>' + esc(d.equipo) + (k === S.deviceId ? ' <b>(este)</b>' : '') + '</td><td>' + esc(Object.keys(d.personas).join(', ')) + '</td><td>' + fmt(d.n) + '</td><td>' + fmt(d.u) + '</td><td>' + esc(d.first) + '</td><td>' + esc(d.last) + '</td></tr>'; }).join('') +
+    $('deviceTable').innerHTML = keys.length ? '<div class="table-wrap"><table><thead><tr><th>Equipo</th><th>Registros</th><th>Unidades</th><th>Desde</th><th>Hasta</th></tr></thead><tbody>' +
+      keys.map(function (k) { var d = by[k]; return '<tr><td>' + esc(d.equipo) + (k === S.deviceId ? ' <b>(este)</b>' : '') + '</td><td>' + fmt(d.n) + '</td><td>' + fmt(d.u) + '</td><td>' + esc(d.first) + '</td><td>' + esc(d.last) + '</td></tr>'; }).join('') +
       '</tbody></table></div>' : '';
   }
   function renderCatalogInfo() {
@@ -551,7 +584,7 @@
       : '<span class="bad-t">✘ Falta la plantilla de Toma de inventario (necesaria para el archivo de carga a Bsale)</span>');
     parts.push(S.stock ? '✔ Planilla de stock: <b>' + esc(S.stock.fileName) + '</b> · ' + fmt(S.stock.items.length) + ' SKU · ' + fmt(S.stock.items.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades' +
       (S.stock.meta.Sucursal ? ' · ' + esc(S.stock.meta.Sucursal) : '') + (S.stock.meta.Filtros ? ' · Filtro: ' + esc(S.stock.meta.Filtros) : '') + ' · cargada ' + esc(S.stock.loadedAt)
-      : '<span class="bad-t">✘ Falta la planilla de Stock actual (trae los códigos de barras)</span>');
+      : 'Planilla de stock: no cargada (opcional).'); $('btnStockClear').classList.toggle('hidden', !S.stock);
     if (S.catalog) parts.push('Total para buscar: <b>' + fmt(S.catalog.items.length) + ' SKU</b>');
     $('catalogInfo').innerHTML = parts.join('<br>');
     var w = S.catalog ? S.catalog.warnings : [];
@@ -560,6 +593,34 @@
       $('catalogWarnSum').textContent = w.length + ' observaciones de los archivos';
       $('catalogWarn').innerHTML = w.slice(0, 300).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('');
     } else $('catalogWarnBox').classList.add('hidden');
+  }
+
+
+  // ---------- Exportar / importar sectores ----------
+  function exportPlaces() {
+    if (!S.places.length) { alertBox('Sin sectores', 'Agrega sectores antes de exportarlos.'); return; }
+    download('Sectores_inventario.json', JSON.stringify({ app: 'gd-inventario-sectores', version: VERSION, sectores: S.places }, null, 1));
+  }
+  function importPlaces(file) {
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var d = JSON.parse(r.result);
+        var list = d.app === 'gd-inventario-sectores' ? d.sectores : (d.app === 'gd-inventario' ? d.places : null);
+        if (!Array.isArray(list)) throw new Error('El archivo no es una lista de sectores de esta app.');
+        var added = [];
+        list.forEach(function (p) {
+          p = String(p || '').trim();
+          if (p && !S.places.some(function (x) { return x.toLowerCase() === p.toLowerCase(); })) { S.places.push(p); added.push(p); }
+        });
+        if (!S.place && S.places.length) S.place = S.places[0];
+        savePlaces().then(function () {
+          renderPlaces();
+          alertBox('Sectores importados', added.length ? 'Se agregaron: ' + added.map(esc).join(', ') + '.' : 'Todos los sectores ya estaban en la lista.');
+        });
+      } catch (e) { alertBox('No se pudo importar', esc(e.message)); }
+    };
+    r.readAsText(file);
   }
 
   // ---------- Respaldo / unir equipos ----------
@@ -595,7 +656,7 @@
           var merged = C.mergeEvents(S.events, valid);
           var fresh = merged.filter(function (e) { return !S.events.some(function (x) { return x.id === e.id; }); });
           putEvents(fresh).then(function () {
-            S.events = merged; totalsCache = null; added += S.events.length - before;
+            S.events = merged; totalsCache = null; added += S.events.length - before; learnCodes();
             (d.places || []).forEach(function (p) { if (S.places.indexOf(p) < 0) S.places.push(p); });
             return savePlaces();
           }).then(function () { msgs.push(esc(f.name) + ': ' + fresh.length + ' registros nuevos (equipo ' + esc(d.equipo || '?') + ').'); next(); })
@@ -695,21 +756,23 @@
   // ---------- Eventos de la interfaz ----------
   function bind() {
     document.querySelectorAll('.tabs button').forEach(function (b) { b.onclick = function () { showTab(b.dataset.tab); }; });
-    $('scanForm').onsubmit = function (e) { e.preventDefault(); var v = $('scanInput').value; $('scanInput').value = ''; handleCode(v, 'teclado'); };
+    $('scanForm').onsubmit = function (e) { e.preventDefault(); var v = $('scanInput').value; $('scanInput').value = ''; hideLive(); handleCode(v, 'teclado'); };
+    $('scanInput').oninput = function () { clearTimeout(liveTimer); var v = this.value; liveTimer = setTimeout(function () { renderLive(v); }, 180); };
+    $('liveResults').onclick = function (e) {
+      var b = e.target.closest('.opt'); if (!b) return;
+      var it = liveItems[+b.dataset.i]; var q = $('scanInput').value;
+      $('scanInput').value = ''; hideLive();
+      if (!S.place) { beep('error'); alertBox('Falta el sector', 'Elige arriba en qué sector estás.'); return; }
+      askQty(it, '', 'búsqueda: ' + q.trim());
+    };
     $('btnCamera').onclick = function () { camRunning ? stopCamera() : startCamera(); };
     $('btnCamClose').onclick = stopCamera;
-    $('btnSearchName').onclick = function () {
-      if (!S.place) { alertBox('Falta el lugar', 'Elige en qué lugar estás.'); return; }
-      if (!S.catalog) { alertBox('Falta la planilla', 'Carga la planilla primero.'); return; }
-      searchByName('');
-    };
-    $('placeSel').onchange = function () { S.place = this.value; kvSet('place', S.place); updateStatus(); renderRecent(); flash(S.place ? 'Ahora estás en: ' + S.place : 'Sin lugar', !!S.place); focusScan(); };
-    $('btnPlaces').onclick = function () { showTab('setup'); setTimeout(function () { $('placeNew').focus(); }, 50); };
+    $('placeSel').onchange = function () { S.place = this.value; kvSet('place', S.place); updateStatus(); renderRecent(); flash(S.place ? 'Sector: ' + S.place : 'Sin sector', !!S.place); focusScan(); };
     $('placeForm').onsubmit = function (e) {
       e.preventDefault();
       var n = $('placeNew').value.trim();
       if (!n) return;
-      if (S.places.some(function (p) { return p.toLowerCase() === n.toLowerCase(); })) { alertBox('Ya existe', 'Ese lugar ya está en la lista.'); return; }
+      if (S.places.some(function (p) { return p.toLowerCase() === n.toLowerCase(); })) { alertBox('Ya existe', 'Ese sector ya está en la lista.'); return; }
       S.places.push(n); if (!S.place) S.place = n;
       $('placeNew').value = '';
       savePlaces().then(renderPlaces);
@@ -719,7 +782,7 @@
       if (b.dataset.del != null) {
         var p = S.places[+b.dataset.del];
         var n = S.events.filter(function (x) { return x.lugar === p; }).length;
-        openModal('<h2>¿Quitar "' + esc(p) + '"?</h2><p>' + (n ? 'Tiene ' + n + ' registros, que se conservan con ese nombre de lugar. Solo deja de aparecer en la lista para elegir.' : 'No tiene registros.') + '</p>' +
+        openModal('<h2>¿Quitar "' + esc(p) + '"?</h2><p>' + (n ? 'Tiene ' + n + ' registros, que se conservan con ese nombre de lugar. Solo deja de aparecer en la lista.' : 'No tiene registros.') + '</p>' +
           '<div class="actions"><button class="ghost" id="dNo">Cancelar</button><button class="danger" id="dYes">Quitar</button></div>', function () {
             $('dNo').onclick = closeModal;
             $('dYes').onclick = function () { S.places.splice(+b.dataset.del, 1); if (S.place === p) S.place = ''; savePlaces().then(function () { closeModal(); renderPlaces(); }); };
@@ -727,7 +790,7 @@
       } else if (b.dataset.ren != null) {
         var i = +b.dataset.ren, old = S.places[i];
         var used = S.events.some(function (x) { return x.lugar === old; });
-        openModal('<h2>Renombrar lugar</h2>' + (used ? '<p class="muted">Los registros ya hechos mantienen el nombre anterior ("' + esc(old) + '"), para no alterar el historial.</p>' : '') +
+        openModal('<h2>Renombrar sector</h2>' + (used ? '<p class="muted">Los registros ya hechos mantienen el nombre anterior ("' + esc(old) + '"), para no alterar el historial.</p>' : '') +
           '<input id="rnIn" value="' + esc(old) + '"><div class="actions"><button class="ghost" id="rnNo">Cancelar</button><button class="primary" id="rnYes">Guardar</button></div>', function () {
             $('rnIn').focus();
             $('rnNo').onclick = closeModal;
@@ -747,7 +810,11 @@
     $('logPlace').onchange = renderLog; $('logFilter').oninput = renderLog;
     $('sumMode').onchange = renderSummary; $('sumFilter').oninput = renderSummary;
     $('btnExport').onclick = exportFinal;
-    $('fileCatalog').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
+    $('fileTemplate').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
+    $('fileStock').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
+    $('btnStockClear').onclick = function () { S.stock = null; kvSet('stock', null).then(function () { rebuildCatalog(); renderCatalogInfo(); updateStatus(); }); };
+    $('btnPlacesExport').onclick = exportPlaces;
+    $('filePlaces').onchange = function () { if (this.files[0]) importPlaces(this.files[0]); this.value = ''; };
     $('btnTomaXlsx').onclick = exportTomaXlsx; $('btnTomaXls').onclick = exportTomaHtml;
     $('btnBackup').onclick = backup;
     $('fileMerge').onchange = function () { if (this.files.length) mergeFiles(this.files); };
@@ -762,9 +829,9 @@
           };
         });
     };
-    ['cfgDevice', 'cfgPerson', 'cfgSound', 'cfgFast', 'cfgBigQty', 'cfgShowBsale'].forEach(function (id) {
+    ['cfgDevice', 'cfgSound', 'cfgFast', 'cfgBigQty', 'cfgShowBsale'].forEach(function (id) {
       $(id).onchange = function () {
-        S.settings.device = $('cfgDevice').value.trim(); S.settings.person = $('cfgPerson').value.trim();
+        S.settings.device = $('cfgDevice').value.trim();
         S.settings.sound = $('cfgSound').checked; S.settings.fast = $('cfgFast').checked; S.settings.showBsale = $('cfgShowBsale').checked;
         S.settings.bigQty = Math.max(1, parseInt($('cfgBigQty').value, 10) || 30);
         kvSet('settings', S.settings); updateStatus();
@@ -792,8 +859,8 @@
       if (S.place && S.places.indexOf(S.place) < 0) S.place = '';
       if (r[3]) Object.keys(r[3]).forEach(function (k) { S.settings[k] = r[3][k]; });
       S.deviceId = r[4] || uid(); if (!r[4]) kvSet('deviceId', S.deviceId);
-      S.events = r[5]; sortEvents();
-      $('cfgDevice').value = S.settings.device; $('cfgPerson').value = S.settings.person;
+      S.events = r[5]; sortEvents(); learnCodes();
+      $('cfgDevice').value = S.settings.device;
       $('cfgSound').checked = S.settings.sound; $('cfgFast').checked = S.settings.fast; $('cfgShowBsale').checked = !!S.settings.showBsale; $('cfgBigQty').value = S.settings.bigQty;
       bind(); renderAll(); focusScan();
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist();

@@ -196,7 +196,7 @@
           sku: t.sku, barcode: st ? st.barcode : t.sku,
           producto: st ? st.producto : t.nombre, variante: st ? st.variante : '',
           nombreBsale: t.nombre, marca: st ? st.marca : '', tipo: st ? st.tipo : '',
-          stock: st ? st.stock : 0, porDespachar: st ? st.porDespachar : 0, enStock: !!st, orden: i
+          stock: st ? st.stock : (stock ? 0 : null), porDespachar: st ? st.porDespachar : (stock ? 0 : null), enStock: !!st, orden: i
         });
         if (st) st._used = true;
       });
@@ -273,14 +273,14 @@
       var contado = c ? c.total : 0;
       var row = {
         'SKU': it.sku, 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante,
-        'Stock Bsale': it.stock, 'Por despachar': it.porDespachar, 'Contado': contado,
-        'Diferencia': contado - it.stock, 'Estado': c ? 'Contado' : 'NO CONTADO'
+        'Stock Bsale': it.stock == null ? '' : it.stock, 'Por despachar': it.porDespachar == null ? '' : it.porDespachar, 'Contado': contado,
+        'Diferencia': it.stock == null ? '' : contado - it.stock, 'Estado': c ? 'Contado' : 'NO CONTADO'
       };
       placeNames.forEach(function (p) { row[p] = c && c.porLugar[p] ? c.porLugar[p] : 0; });
       resumen.push(row);
       if (c) subir.push({ 'SKU': it.sku, 'Cantidad': contado });
       else {
-        noContados.push({ 'SKU': it.sku, 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante, 'Stock Bsale': it.stock, 'Por despachar': it.porDespachar });
+        noContados.push({ 'SKU': it.sku, 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante, 'Stock Bsale': it.stock == null ? '' : it.stock, 'Por despachar': it.porDespachar == null ? '' : it.porDespachar });
         if (opts.noContadosEnCero) subir.push({ 'SKU': it.sku, 'Cantidad': 0 });
       }
     });
@@ -304,10 +304,10 @@
     });
     var registro = events.slice().sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; }).map(function (e, i) {
       return {
-        'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Lugar': e.lugar || '', 'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : 'Conteo',
+        'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': e.lugar || '', 'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : 'Conteo',
         'Código leído': e.codigo || '', 'SKU': e.sku || '', 'Producto': e.producto || '', 'Variante': e.variante || '',
         'Cantidad': e.type === 'anulacion' ? '' : e.cantidad, 'Coincidencia': e.match || '', 'Anula registro': e.anulaN || '',
-        'Equipo': e.equipo || '', 'Persona': e.persona || '', 'Nota': e.nota || '', 'ID': e.id
+        'Equipo': e.equipo || '', 'Nota': e.nota || '', 'ID': e.id
       };
     });
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };

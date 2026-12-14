@@ -17,15 +17,18 @@ Los datos se cargan en cada equipo y se guardan solo en el navegador de ese equi
 Después de abrirla una vez, funciona sin conexión.
 
 ## Uso
-1. **Configuración → Archivos de Bsale:** carga la plantilla de *Toma de inventario* (Inventario.xls) y la planilla *Stock actual* exportada **sin** el filtro "Con stock".
-2. Pon el nombre del equipo y de la persona. Crea los lugares (Bodega A, Bodega B, Tienda…).
-3. **Escanear:** elige arriba "Estoy en:" y escanea con lector Bluetooth (modo teclado), con la cámara, o escribe el código.
-   - Código exacto → pregunta la cantidad.
-   - Código de caja con varias versiones (ej. 5907699491810 → -1 … -7) o coincidencia parcial → eliges la versión.
-   - Sin coincidencia → buscar por nombre o registrar "no encontrado" con una nota.
-4. Cada registro guarda fecha y hora, lugar, código leído, SKU, cantidad, equipo y persona. Para corregir se **anula** (queda en el historial).
-5. **Juntar equipos:** cada equipo usa "Exportar mi conteo" y el equipo que arma la planilla final usa "Importar conteos de otros equipos". No se duplican registros.
-6. **Resumen:** "Descargar para Bsale" genera el archivo con las columnas de la plantilla (SKU, Variante, Cantidad, Serie), una línea por SKU con el total de todos los lugares y equipos. Hay también una versión con el formato idéntico al .xls de Bsale, y un informe completo con diferencias, no contados, no encontrados y el registro en orden.
+1. **Ajustes → Plantilla de Bsale:** carga la plantilla de *Toma de inventario* (Inventario.xls). Es lo único obligatorio: trae todos los SKU y nombres.
+   - Opcional: la planilla *Stock actual* (sin el filtro "Con stock") para reconocer códigos de barras distintos al SKU y comparar contra el stock de Bsale.
+2. Escribe el identificador del equipo (ej. "Celular 1").
+3. **Sectores:** créalos en un equipo, usa "Exportar sectores" y cárgalos en los demás con "Importar sectores".
+4. **Escanear:** elige arriba el sector. Un solo buscador sirve para todo:
+   - Lector Bluetooth (modo teclado) o cámara: busca el código exacto al presionar Enter.
+   - Escribiendo: muestra resultados en vivo por código, SKU o nombre; toca uno para registrarlo.
+   - Código de caja con varias versiones (ej. 5907699491810 → -1 … -7) → eliges la versión.
+   - Código que no está en Bsale → lo buscas por nombre; la app aprende ese código y la próxima vez lo reconoce directo.
+5. Cada registro guarda fecha y hora, sector, código leído, SKU, cantidad y equipo. Para corregir se **anula** (queda en el historial).
+6. **Juntar equipos:** cada equipo usa "Exportar mi conteo" y el equipo que arma la planilla final usa "Importar conteos de otros equipos". No se duplican registros.
+7. **Resumen:** "Descargar para Bsale" genera el archivo con las columnas de la plantilla (SKU, Variante, Cantidad, Serie), una línea por SKU con el total de todos los sectores y equipos. También hay una versión con el formato idéntico al .xls de Bsale y un informe completo.
 
 ## Archivos
 - `index.html`, `styles.css`, `app.js` (interfaz), `core.js` (búsqueda, totales y planillas)
