@@ -177,3 +177,4 @@ form.inline { display: flex; gap: 8px; }
 }
 .flash.show { transform: translate(-50%, 0); }
 .flash.flash-bad { background: #2a0e0b; color: var(--bad); border-color: var(--bad); }
+@media (max-width: 480px) { .brand-sub { display: none; } }

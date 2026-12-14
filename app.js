@@ -1,7 +1,7 @@
 /* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
 (function () {
   'use strict';
-  var VERSION = '1.1.0';
+  var VERSION = '1.2.0';
   var C = window.Core;
 
   // ---------- Utilidades ----------
@@ -297,8 +297,8 @@
       });
   }
 
-  function searchByName(q, code) {
-    openModal('<h2>Buscar por nombre</h2>' + (code ? '<p class="muted">Código leído: <b>' + esc(code) + '</b> (quedará anotado en el registro)</p>' : '') +
+  function searchByName(q, code, onPick, title) {
+    openModal('<h2>' + esc(title || 'Buscar por nombre') + '</h2>' + (code ? '<p class="muted">Código leído: <b>' + esc(code) + '</b> (quedará anotado en el registro)</p>' : '') +
       '<input id="sQ" placeholder="Escribe parte del nombre, variante o SKU" value="' + esc(q || '') + '" autocomplete="off">' +
       '<div class="opts" id="sRes"></div><div class="actions"><button class="ghost" id="sCancel">Cancelar</button></div>',
       function () {
@@ -307,7 +307,7 @@
           res = C.searchText(S.index, $('sQ').value, 60);
           $('sRes').innerHTML = res.length ? res.map(optionRow).join('') : '<p class="muted">Sin resultados.</p>';
           $('sRes').querySelectorAll('.opt').forEach(function (b) {
-            b.onclick = function () { var it = res[+b.dataset.i]; closeModal(); askQty(it, code || '', code ? LEARN : 'búsqueda por nombre'); };
+            b.onclick = function () { var it = res[+b.dataset.i]; closeModal(); if (onPick) onPick(it); else askQty(it, code || '', code ? LEARN : 'búsqueda por nombre'); };
           });
         }
         $('sQ').oninput = run; $('sQ').focus(); run();
@@ -410,7 +410,7 @@
 
     var mode = $('sumMode').value, f = C.fold($('sumFilter').value.trim());
     var rows, cols;
-    if (mode === 'notfound') { rows = rep.noEncontrados; cols = ['Código leído', 'Cantidad', 'Notas'].concat(rep.lugares); }
+    if (mode === 'notfound') { rows = rep.noEncontrados; cols = [''].concat(['Código leído', 'Cantidad', 'Notas'], rep.lugares); }
     else {
       rows = mode === 'diff' && S.stock ? diff : mode === 'diff' ? counted : mode === 'counted' ? counted : mode === 'notcounted' ? rep.resumen.filter(function (r) { return r.Estado === 'NO CONTADO'; }) : rep.resumen;
       cols = ['SKU', 'Producto', 'Variante', 'Stock Bsale', 'Contado', 'Diferencia'].concat(rep.lugares);
@@ -419,10 +419,44 @@
     $('sumTable').querySelector('thead').innerHTML = '<tr>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr>';
     $('sumTable').querySelector('tbody').innerHTML = rows.slice(0, 1000).map(function (r) {
       return '<tr>' + cols.map(function (c) {
+        if (c === '' && r._key != null) return '<td><button class="small" data-assign="' + esc(r._key) + '">Asignar</button></td>';
         var v = r[c]; var cls = c === 'Diferencia' && v ? (v > 0 ? ' class="pos"' : ' class="neg"') : '';
         return '<td' + cls + '>' + esc(typeof v === 'number' && c === 'Diferencia' && v > 0 ? '+' + v : v) + '</td>';
       }).join('') + '</tr>';
     }).join('') || '<tr><td colspan="' + cols.length + '" class="muted">Nada que mostrar.</td></tr>';
+  }
+
+
+  // Asigna a un producto todos los registros "no encontrado" de un mismo código o nota.
+  // No borra nada: anula los originales y crea registros nuevos con el SKU, en el mismo sector y cantidad.
+  function assignNotFound(key) {
+    var v = voidedSet();
+    var group = S.events.filter(function (e) { return e.type === 'conteo' && !e.sku && !v[e.id] && C.nfKey(e) === key; });
+    if (!group.length) return;
+    var total = group.reduce(function (a, e) { return a + e.cantidad; }, 0);
+    var hint = (group[0].nota || '').split(/\s+/).slice(0, 3).join(' ');
+    searchByName(hint, group[0].codigo || '', function (it) {
+      openModal('<h2>¿Asignar?</h2><p><b>' + fmt(total) + '</b> unidades (' + group.length + ' registros) de "' + esc(key) + '" pasarán a:</p>' + itemCard(it, '') +
+        '<div class="actions"><button class="ghost" id="aNo">Cancelar</button><button class="primary" id="aYes">Asignar</button></div>', function () {
+          $('aNo').onclick = closeModal;
+          $('aYes').onclick = function () {
+            var now = new Date(), out = [];
+            group.forEach(function (e) {
+              var desc = (e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + ', ' + e.lugar + ')';
+              out.push({ id: uid(), type: 'anulacion', anula: e.id, anulaN: desc + ' → asignado a ' + it.sku, ts: now.toISOString(), local: localStamp(now), lugar: e.lugar,
+                codigo: e.codigo, sku: '', cantidad: 0, equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
+              out.push({ id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: e.lugar, codigo: e.codigo || '', sku: it.sku, barcode: it.barcode,
+                producto: it.producto, variante: it.variante, cantidad: e.cantidad, match: e.codigo ? LEARN : 'asignado desde no encontrado',
+                nota: 'Asignado desde no encontrado, registro original ' + e.local + (e.nota ? ': ' + e.nota : ''), origen: e.id,
+                equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
+            });
+            putEvents(out).then(function () {
+              S.events = S.events.concat(out); sortEvents(); learnCodes();
+              closeModal(); setSaved(true, 'Asignado ' + localStamp(now).slice(11)); flash('Asignado a ' + it.sku, true); renderSummary(); renderRecent(); updateStatus();
+            }).catch(function (err) { setSaved(false); alertBox('No se pudo asignar', esc(err.message)); });
+          };
+        });
+    }, 'Asignar a un producto de Bsale');
   }
 
   function sheet(rows, cols) {
@@ -445,7 +479,7 @@
     var nf = Object.keys(T().notFound).length;
     var msgs = [];
     if ($('optAll').checked && zeroed.length) msgs.push('<b>' + fmt(zeroed.length) + ' SKU con stock en Bsale no fueron contados</b> y quedarán en <b>0</b> (suman ' + fmt(zeroed.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades). Revisa la hoja "No contados" del informe.');
-    if (nf) msgs.push('Hay <b>' + nf + ' códigos no encontrados</b> sin asignar a un SKU; no se incluyen en el archivo.');
+    if (nf) msgs.push('Hay <b>' + nf + ' productos no encontrados en Bsale</b>. Se incluyen al final del archivo marcados como "NO ENCONTRADO EN BSALE" (con el código leído como SKU, si hay). Bsale probablemente los rechace: créalos en Bsale o asígnalos a un SKU desde Resumen → Códigos no encontrados.');
     if (!msgs.length) { next(); return; }
     openModal('<h2>Antes de descargar</h2><p>' + msgs.join('</p><p>') + '</p><div class="actions"><button class="ghost" id="tNo">Volver</button><button class="primary" id="tYes">Descargar igual</button></div>', function () {
       $('tNo').onclick = closeModal; $('tYes').onclick = function () { closeModal(); next(); };
@@ -803,6 +837,7 @@
       }
     };
     document.body.addEventListener('click', function (e) {
+      var a = e.target.closest('[data-assign]'); if (a) { assignNotFound(a.dataset.assign); return; }
       var b = e.target.closest('[data-void]'); if (!b) return;
       var ev = S.events.filter(function (x) { return x.id === b.dataset.void; })[0];
       voidEvent(ev);

@@ -221,6 +221,11 @@
       if (!c && opts && opts.soloContados) return;
       out.push({ sku: it.sku, nombre: it.nombreBsale || (it.producto + (it.variante ? ' ' + it.variante : '')), cantidad: c ? c.total : 0, contado: !!c });
     });
+    // Productos registrados como "no encontrados": van al final, marcados, para revisarlos a mano.
+    Object.keys(t.notFound).forEach(function (k) {
+      var n = t.notFound[k];
+      out.push({ sku: k.indexOf('(sin código)') === 0 ? '' : k, nombre: 'NO ENCONTRADO EN BSALE' + (n.notas.length ? ': ' + n.notas.join(' | ') : ''), cantidad: n.total, contado: true, noEncontrado: true });
+    });
     return out;
   }
 
@@ -231,6 +236,8 @@
     return events.filter(function (e) { return e.type === 'conteo' && !voided[e.id]; });
   }
 
+  function nfKey(e) { return e.codigo || ('(sin código) ' + (e.nota || '')); }
+
   /* Totales por SKU (y por lugar). Los no encontrados se agrupan por código leído. */
   function totals(events) {
     var bySku = {}, notFound = {};
@@ -240,7 +247,7 @@
         t.total += e.cantidad; t.registros++;
         t.porLugar[e.lugar] = (t.porLugar[e.lugar] || 0) + e.cantidad;
       } else {
-        var k = e.codigo || ('(sin código) ' + (e.nota || ''));
+        var k = nfKey(e);
         var n = notFound[k] = notFound[k] || { total: 0, porLugar: {}, notas: [], registros: 0 };
         n.total += e.cantidad; n.registros++;
         n.porLugar[e.lugar] = (n.porLugar[e.lugar] || 0) + e.cantidad;
@@ -298,7 +305,7 @@
     });
     var noEncontrados = Object.keys(t.notFound).map(function (k) {
       var n = t.notFound[k];
-      var row = { 'Código leído': k, 'Cantidad': n.total, 'Registros': n.registros, 'Notas': n.notas.join(' | ') };
+      var row = { 'Código leído': k, 'Cantidad': n.total, 'Registros': n.registros, 'Notas': n.notas.join(' | '), _key: k };
       placeNames.forEach(function (p) { row[p] = n.porLugar[p] || 0; });
       return row;
     });
@@ -313,7 +320,7 @@
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };
   }
 
-  var api = { unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
+  var api = { nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
     lookup: lookup, searchText: searchText, activeEvents: activeEvents, totals: totals, mergeEvents: mergeEvents, buildReport: buildReport, fold: fold };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(this);
