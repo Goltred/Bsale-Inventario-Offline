@@ -1,0 +1,806 @@
+/* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
+(function () {
+  'use strict';
+  var VERSION = '1.0.0';
+  var C = window.Core;
+
+  // ---------- Utilidades ----------
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function localStamp(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function uid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  }
+  function fmt(n) { return (n || 0).toLocaleString('es-CL'); }
+
+  // ---------- Almacenamiento (IndexedDB) ----------
+  var db;
+  function openDB() {
+    return new Promise(function (res, rej) {
+      var req = indexedDB.open('gd-inventario', 1);
+      req.onupgradeneeded = function () {
+        var d = req.result;
+        if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv');
+        if (!d.objectStoreNames.contains('events')) d.createObjectStore('events', { keyPath: 'id' });
+      };
+      req.onsuccess = function () { res(req.result); };
+      req.onerror = function () { rej(req.error); };
+    });
+  }
+  function tx(store, mode, fn) {
+    return new Promise(function (res, rej) {
+      var t = db.transaction(store, mode), out;
+      t.oncomplete = function () { res(out); };
+      t.onerror = t.onabort = function () { rej(t.error || new Error('Error al guardar')); };
+      out = fn(t.objectStore(store));
+    });
+  }
+  function kvGet(k) {
+    return new Promise(function (res, rej) {
+      var r = db.transaction('kv').objectStore('kv').get(k);
+      r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); };
+    });
+  }
+  function kvSet(k, v) { return tx('kv', 'readwrite', function (s) { s.put(v, k); }); }
+  function allEvents() {
+    return new Promise(function (res, rej) {
+      var r = db.transaction('events').objectStore('events').getAll();
+      r.onsuccess = function () { res(r.result || []); }; r.onerror = function () { rej(r.error); };
+    });
+  }
+  function putEvents(list) { return tx('events', 'readwrite', function (s) { list.forEach(function (e) { s.put(e); }); }); }
+  function clearEvents() { return tx('events', 'readwrite', function (s) { s.clear(); }); }
+
+  // ---------- Estado ----------
+  var S = {
+    catalog: null, template: null, stock: null, index: C.buildIndex([]), events: [], places: [], place: '',
+    settings: { device: '', person: '', sound: true, fast: false, bigQty: 30, showBsale: false }, deviceId: ''
+  };
+  var totalsCache = null;
+  function sortEvents() { S.events.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; }); totalsCache = null; }
+  function T() { if (!totalsCache) totalsCache = C.totals(S.events); return totalsCache; }
+  function voidedSet() { var v = {}; S.events.forEach(function (e) { if (e.type === 'anulacion') v[e.anula] = e; }); return v; }
+
+  function setSaved(ok, msg) {
+    var el = $('stSaved');
+    el.textContent = msg || (ok ? 'Guardado en este equipo' : 'ERROR AL GUARDAR');
+    el.className = ok ? 'ok' : 'bad';
+  }
+
+  // ---------- Sonido y vibración ----------
+  var actx;
+  function beep(kind) {
+    try {
+      if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 60 : kind === 'choose' ? [60, 60, 60] : [300, 100, 300]);
+    } catch (e) {}
+    if (!S.settings.sound) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      var seq = kind === 'ok' ? [[1400, 0.08]] : kind === 'choose' ? [[1000, 0.07], [1300, 0.07]] : kind === 'save' ? [[1800, 0.05]] : [[220, 0.35]];
+      var t = actx.currentTime;
+      seq.forEach(function (n) {
+        var o = actx.createOscillator(), g = actx.createGain();
+        o.type = kind === 'error' ? 'square' : 'sine'; o.frequency.value = n[0];
+        g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + n[1]);
+        o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + n[1]);
+        t += n[1] + 0.05;
+      });
+    } catch (e) {}
+  }
+
+  // ---------- Modal ----------
+  var modalOpen = false;
+  function openModal(html, onMount) {
+    $('modalCard').innerHTML = html;
+    $('modal').classList.remove('hidden');
+    modalOpen = true;
+    if (onMount) onMount($('modalCard'));
+  }
+  function closeModal() {
+    $('modal').classList.add('hidden');
+    $('modalCard').innerHTML = '';
+    modalOpen = false;
+    focusScan();
+  }
+  function focusScan() {
+    if (!modalOpen && currentTab === 'scan' && !camRunning) setTimeout(function () { $('scanInput').focus(); }, 30);
+  }
+  function alertBox(title, text, cb) {
+    openModal('<h2>' + esc(title) + '</h2><p>' + text + '</p><div class="actions"><button class="primary" id="mOk">Entendido</button></div>', function () {
+      $('mOk').focus();
+      $('mOk').onclick = function () { closeModal(); if (cb) cb(); };
+    });
+  }
+
+  // ---------- Lugares ----------
+  function renderPlaces() {
+    var sel = $('placeSel');
+    sel.innerHTML = '<option value="">— elige lugar —</option>' + S.places.map(function (p) {
+      return '<option' + (p === S.place ? ' selected' : '') + '>' + esc(p) + '</option>';
+    }).join('');
+    var lp = $('logPlace'), cur = lp.value;
+    lp.innerHTML = '<option value="">Todos los lugares</option>' + placesInUse().map(function (p) { return '<option' + (p === cur ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('');
+    $('placeList').innerHTML = S.places.map(function (p, i) {
+      var n = C.activeEvents(S.events).filter(function (e) { return e.lugar === p; }).length;
+      return '<li><span>' + esc(p) + ' <small class="muted">(' + n + ' registros)</small></span>' +
+        '<span><button class="ghost small" data-ren="' + i + '">Renombrar</button> <button class="ghost small" data-del="' + i + '">Quitar</button></span></li>';
+    }).join('') || '<li class="muted">Aún no hay lugares. Agrega por ejemplo "Bodega A", "Bodega B" y "Tienda".</li>';
+    updateStatus();
+  }
+  function placesInUse() {
+    var out = S.places.slice();
+    S.events.forEach(function (e) { if (e.lugar && out.indexOf(e.lugar) < 0) out.push(e.lugar); });
+    return out;
+  }
+  function savePlaces() { return kvSet('places', S.places).then(function () { return kvSet('place', S.place); }); }
+
+  // ---------- Estado visible ----------
+  function updateStatus() {
+    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(S.catalog.items.length) + ' SKU' + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.template ? ' · falta plantilla' : '') + (!S.stock ? ' · falta stock' : '')) : 'Sin archivos de Bsale';
+    var n = S.place ? C.activeEvents(S.events).filter(function (e) { return e.lugar === S.place; }).reduce(function (a, e) { return a + e.cantidad; }, 0) : 0;
+    $('stPlace').textContent = S.place ? (S.place + ': ' + fmt(n) + ' unidades') : '';
+    $('noPlaceWarn').classList.toggle('hidden', !!S.place);
+    $('noCatalogWarn').classList.toggle('hidden', !!S.catalog);
+    $('fastBanner').classList.toggle('hidden', !S.settings.fast);
+    document.body.classList.toggle('no-place', !S.place);
+  }
+
+  // ---------- Flujo de escaneo ----------
+  function handleCode(raw, source) {
+    var code = C.norm(raw);
+    if (!code) return;
+    if (!S.place) { beep('error'); alertBox('Falta el lugar', 'Elige en qué lugar estás antes de escanear.', function () { $('placeSel').focus(); }); return; }
+    if (!S.catalog) { beep('error'); alertBox('Faltan archivos', 'Carga los archivos de Bsale en Configuración.'); return; }
+    var r = C.lookup(S.index, code);
+    if (r.kind === 'exact') {
+      beep('ok');
+      if (S.settings.fast) { record(r.item, 1, code, 'exacta (rápido)'); return; }
+      askQty(r.item, code, 'exacta');
+    } else if (r.kind === 'choose') {
+      beep('choose');
+      chooseItem(r, code);
+    } else {
+      beep('error');
+      notFound(code);
+    }
+  }
+
+  function itemCard(it, code) {
+    var t = T().bySku[it.sku];
+    var here = t && t.porLugar[S.place] ? t.porLugar[S.place] : 0;
+    var lugares = t ? Object.keys(t.porLugar).map(function (p) { return esc(p) + ': ' + fmt(t.porLugar[p]); }).join(' · ') : 'nada todavía';
+    return '<div class="item-card">' +
+      '<div class="item-name">' + esc(it.producto) + '</div>' +
+      (it.variante ? '<div class="item-variant">' + esc(it.variante) + '</div>' : '') +
+      '<div class="item-codes">SKU <b>' + esc(it.sku) + '</b>' + (it.barcode && it.barcode !== it.sku ? ' · Código ' + esc(it.barcode) : '') + (code && code !== it.sku && code !== it.barcode ? ' · Leído ' + esc(code) : '') + '</div>' +
+      '<div class="item-stats">' + (S.settings.showBsale ? '<span>Bsale: <b>' + fmt(it.stock) + '</b>' + (it.porDespachar ? ' (por despachar ' + fmt(it.porDespachar) + ')' : '') + '</span>' : '') +
+      '<span>Contado total: <b>' + fmt(t ? t.total : 0) + '</b></span><span>Aquí: <b>' + fmt(here) + '</b></span></div>' +
+      '<div class="muted small">Por lugar: ' + lugares + '</div></div>';
+  }
+
+  function askQty(it, code, match) {
+    openModal(
+      '<h2>¿Cuántas unidades?</h2>' + itemCard(it, code) +
+      '<div class="place-badge">Lugar: <b>' + esc(S.place) + '</b></div>' +
+      '<div class="qty-row"><button class="qbtn" data-d="-1">−</button><input id="qtyIn" inputmode="numeric" pattern="[0-9]*" value="1" autocomplete="off"><button class="qbtn" data-d="1">+</button></div>' +
+      '<div class="quick">' + [1, 2, 3, 4, 5, 6, 10, 12, 20, 24].map(function (n) { return '<button data-q="' + n + '">' + n + '</button>'; }).join('') + '</div>' +
+      '<div id="qtyErr" class="err"></div>' +
+      '<div class="actions"><button class="ghost" id="qCancel">Cancelar</button><button class="ghost" id="qOther">No es este producto</button><button class="primary big" id="qOk">Registrar</button></div>',
+      function (card) {
+        var inp = $('qtyIn');
+        inp.focus(); inp.select();
+        card.querySelectorAll('.qbtn').forEach(function (b) { b.onclick = function () { var v = parseInt(inp.value, 10) || 0; inp.value = Math.max(1, v + parseInt(b.dataset.d, 10)); inp.focus(); }; });
+        card.querySelectorAll('.quick button').forEach(function (b) { b.onclick = function () { inp.value = b.dataset.q; inp.focus(); }; });
+        $('qCancel').onclick = closeModal;
+        $('qOther').onclick = function () { closeModal(); searchByName(it.producto.split(':')[0]); };
+        var confirmBig = false;
+        function submit() {
+          var txt = inp.value.trim();
+          if (!/^\d+$/.test(txt)) { $('qtyErr').textContent = 'Escribe un número entero.'; beep('error'); inp.select(); return; }
+          if (txt.length >= 6) {
+            // Probablemente el lector escribió un código de barras en el campo de cantidad.
+            $('qtyErr').textContent = 'Eso parece un código de barras, no una cantidad. Registra primero este producto.';
+            beep('error'); inp.value = '1'; inp.select(); return;
+          }
+          var q = parseInt(txt, 10);
+          if (q < 1) { $('qtyErr').textContent = 'La cantidad debe ser 1 o más. Para corregir, anula el registro.'; beep('error'); return; }
+          if (q > (S.settings.bigQty || 30) && !confirmBig) {
+            confirmBig = true;
+            $('qtyErr').textContent = '¿Seguro que son ' + fmt(q) + ' unidades? Presiona Registrar de nuevo para confirmar.';
+            beep('choose'); $('qOk').focus(); return;
+          }
+          closeModal();
+          record(it, q, code, match);
+        }
+        inp.oninput = function () { confirmBig = false; $('qtyErr').textContent = ''; };
+        inp.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } else if (e.key === 'Escape') closeModal(); };
+        $('qOk').onclick = submit;
+      });
+  }
+
+  function optionRow(it, i) {
+    var t = T().bySku[it.sku];
+    return '<button class="opt" data-i="' + i + '"><span class="opt-name">' + esc(it.producto) + (it.variante ? ' — <b>' + esc(it.variante) + '</b>' : '') + '</span>' +
+      '<span class="opt-meta">SKU ' + esc(it.sku) + (it.barcode !== it.sku ? ' · Cód. ' + esc(it.barcode) : '') + (S.settings.showBsale ? ' · Bsale ' + fmt(it.stock) : '') + ' · Contado ' + fmt(t ? t.total : 0) + '</span></button>';
+  }
+
+  function chooseItem(r, code) {
+    var title = r.reason === 'variantes' ? 'Este código tiene ' + r.options.length + ' versiones. ¿Cuál es?' :
+      r.reason === 'repetido' ? 'Este código está en varios productos. ¿Cuál es?' : 'No hay coincidencia exacta. ¿Es alguno de estos?';
+    openModal('<h2>' + esc(title) + '</h2><p class="muted">Código leído: <b>' + esc(code) + '</b> · Lugar: <b>' + esc(S.place) + '</b></p>' +
+      '<div class="opts">' + r.options.map(optionRow).join('') + '</div>' +
+      '<div class="actions"><button class="ghost" id="cCancel">Cancelar</button><button class="ghost" id="cName">Buscar por nombre</button><button class="ghost" id="cNF">Ninguno: registrar como no encontrado</button></div>',
+      function (card) {
+        card.querySelectorAll('.opt').forEach(function (b) {
+          b.onclick = function () { var it = r.options[+b.dataset.i]; closeModal(); askQty(it, code, r.reason === 'parcial' ? 'parcial (elegido)' : 'variante (elegida)'); };
+        });
+        // No se enfoca ninguna opción: así un Enter del lector no elige una por accidente.
+        card.setAttribute('tabindex', '-1'); card.focus();
+        $('cCancel').onclick = closeModal;
+        $('cName').onclick = function () { closeModal(); searchByName('', code); };
+        $('cNF').onclick = function () { closeModal(); registerNotFound(code); };
+      });
+  }
+
+  function notFound(code) {
+    openModal('<h2 class="bad-t">Código no encontrado</h2><p>No hay ningún producto con el código <b>' + esc(code) + '</b> en la planilla cargada.</p>' +
+      '<div class="actions col"><button class="primary" id="nName">Buscar el producto por nombre</button><button id="nReg">Registrar como no encontrado (con nota)</button><button class="ghost" id="nCancel">Cancelar (leí mal)</button></div>',
+      function (card) {
+        card.setAttribute('tabindex', '-1'); card.focus();
+        $('nName').onclick = function () { closeModal(); searchByName('', code); };
+        $('nReg').onclick = function () { closeModal(); registerNotFound(code); };
+        $('nCancel').onclick = closeModal;
+      });
+  }
+
+  function registerNotFound(code) {
+    openModal('<h2>Registrar sin producto</h2><p class="muted">Código: <b>' + esc(code || '(sin código)') + '</b> · Lugar: <b>' + esc(S.place) + '</b></p>' +
+      '<label>Describe el producto <input id="nfNote" placeholder="Ej: Catan edición 2024, caja dañada"></label>' +
+      '<label>Cantidad <input id="nfQty" inputmode="numeric" value="1"></label><div id="nfErr" class="err"></div>' +
+      '<div class="actions"><button class="ghost" id="nfCancel">Cancelar</button><button class="primary" id="nfOk">Registrar</button></div>',
+      function () {
+        $('nfNote').focus();
+        $('nfCancel').onclick = closeModal;
+        function ok() {
+          var q = $('nfQty').value.trim();
+          if (!/^\d{1,5}$/.test(q) || +q < 1) { $('nfErr').textContent = 'Cantidad inválida.'; return; }
+          if (!$('nfNote').value.trim()) { $('nfErr').textContent = 'Escribe qué producto es, para poder ubicarlo después.'; return; }
+          var note = $('nfNote').value.trim();
+          closeModal();
+          record(null, +q, code, 'no encontrado', note);
+        }
+        $('nfOk').onclick = ok;
+        $('nfQty').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); ok(); } };
+      });
+  }
+
+  function searchByName(q, code) {
+    openModal('<h2>Buscar por nombre</h2>' + (code ? '<p class="muted">Código leído: <b>' + esc(code) + '</b> (quedará anotado en el registro)</p>' : '') +
+      '<input id="sQ" placeholder="Escribe parte del nombre, variante o SKU" value="' + esc(q || '') + '" autocomplete="off">' +
+      '<div class="opts" id="sRes"></div><div class="actions"><button class="ghost" id="sCancel">Cancelar</button></div>',
+      function () {
+        var res = [];
+        function run() {
+          res = C.searchText(S.index, $('sQ').value, 60);
+          $('sRes').innerHTML = res.length ? res.map(optionRow).join('') : '<p class="muted">Sin resultados.</p>';
+          $('sRes').querySelectorAll('.opt').forEach(function (b) {
+            b.onclick = function () { var it = res[+b.dataset.i]; closeModal(); askQty(it, code || '', code ? 'búsqueda por nombre (código no calzó)' : 'búsqueda por nombre'); };
+          });
+        }
+        $('sQ').oninput = run; $('sQ').focus(); run();
+        $('sCancel').onclick = closeModal;
+      });
+  }
+
+  function record(it, qty, code, match, note) {
+    var now = new Date();
+    var e = {
+      id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: S.place,
+      codigo: code || '', sku: it ? it.sku : '', barcode: it ? it.barcode : '', producto: it ? it.producto : '', variante: it ? it.variante : '',
+      cantidad: qty, match: match, nota: note || '', equipo: S.settings.device || '', persona: S.settings.person || '', deviceId: S.deviceId, v: VERSION
+    };
+    S.events.push(e); totalsCache = null;
+    putEvents([e]).then(function () {
+      setSaved(true, 'Guardado ' + e.local.slice(11));
+      beep('save');
+      flash(it ? ('+' + qty + ' ' + it.producto + (it.variante ? ' — ' + it.variante : '')) : ('+' + qty + ' no encontrado: ' + (note || code)), true);
+    }).catch(function (err) {
+      setSaved(false);
+      alertBox('No se pudo guardar', 'El registro NO quedó guardado: ' + esc(err.message) + '. Vuelve a intentarlo.');
+      S.events = S.events.filter(function (x) { return x.id !== e.id; }); totalsCache = null;
+    }).then(function () { renderRecent(); updateStatus(); if (currentTab !== 'scan') renderTab(currentTab); });
+  }
+
+  function voidEvent(target) {
+    if (!target || target.type !== 'conteo') return;
+    if (voidedSet()[target.id]) return;
+    var desc = (target.producto || target.nota || target.codigo) + ' ×' + target.cantidad + ' (' + target.local + ', ' + target.lugar + ')';
+    openModal('<h2>¿Anular este registro?</h2><p>' + esc(desc) + '</p><p class="muted">El registro original no se borra: queda una anulación en el historial con fecha y hora.</p>' +
+      '<div class="actions"><button class="ghost" id="vNo">No</button><button class="danger" id="vYes">Sí, anular</button></div>', function () {
+        $('vNo').focus();
+        $('vNo').onclick = closeModal;
+        $('vYes').onclick = function () {
+          var now = new Date();
+          var a = { id: uid(), type: 'anulacion', anula: target.id, anulaN: desc, ts: now.toISOString(), local: localStamp(now), lugar: target.lugar,
+            codigo: target.codigo, sku: target.sku, barcode: target.barcode, producto: target.producto, variante: target.variante, cantidad: 0,
+            equipo: S.settings.device || '', persona: S.settings.person || '', deviceId: S.deviceId, v: VERSION };
+          S.events.push(a); totalsCache = null;
+          putEvents([a]).then(function () { setSaved(true, 'Anulado ' + a.local.slice(11)); closeModal(); flash('Anulado: ' + desc, false); })
+            .catch(function (err) { S.events = S.events.filter(function (x) { return x.id !== a.id; }); totalsCache = null; setSaved(false); alertBox('No se pudo anular', esc(err.message)); })
+            .then(function () { renderRecent(); updateStatus(); renderTab(currentTab); renderPlaces(); });
+        };
+      });
+  }
+
+  var flashTimer;
+  function flash(text, ok) {
+    var el = document.querySelector('.flash');
+    if (!el) { el = document.createElement('div'); el.className = 'flash'; document.body.appendChild(el); }
+    el.textContent = text; el.classList.toggle('flash-bad', !ok); el.classList.add('show');
+    clearTimeout(flashTimer); flashTimer = setTimeout(function () { el.classList.remove('show'); }, 2500);
+  }
+
+  function renderRecent() {
+    var v = voidedSet();
+    var mine = S.events.filter(function (e) { return e.type === 'conteo' && e.deviceId === S.deviceId; }).slice(-15).reverse();
+    $('recentList').innerHTML = mine.map(function (e) {
+      var dead = !!v[e.id];
+      return '<li class="' + (dead ? 'voided' : '') + '"><div><b>+' + e.cantidad + '</b> ' + esc(e.producto || ('NO ENCONTRADO: ' + (e.nota || ''))) + (e.variante ? ' — ' + esc(e.variante) : '') +
+        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(e.lugar) + ' · ' + esc(e.sku || e.codigo) + (dead ? ' · ANULADO' : '') + '</div></div>' +
+        (dead ? '' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</li>';
+    }).join('') || '<li class="muted">Todavía no hay registros.</li>';
+  }
+
+  // ---------- Registro ----------
+  function renderLog() {
+    var v = voidedSet(), pl = $('logPlace').value, f = C.fold($('logFilter').value.trim());
+    var rows = S.events.map(function (e, i) { return { e: e, n: i + 1 }; }).filter(function (x) {
+      if (pl && x.e.lugar !== pl) return false;
+      if (f && C.fold([x.e.sku, x.e.codigo, x.e.producto, x.e.variante, x.e.nota].join(' ')).indexOf(f) < 0) return false;
+      return true;
+    }).reverse();
+    $('logCount').textContent = rows.length + ' registros' + (rows.length > 500 ? ' (se muestran los últimos 500)' : '');
+    $('logTable').querySelector('tbody').innerHTML = rows.slice(0, 500).map(function (x) {
+      var e = x.e;
+      if (e.type === 'anulacion') return '<tr class="void-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">ANULA: ' + esc(e.anulaN) + '</td><td></td></tr>';
+      var dead = !!v[e.id];
+      return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
+        '<div class="muted small">' + esc(e.match) + (e.equipo ? ' · ' + esc(e.equipo) : '') + (e.persona ? ' · ' + esc(e.persona) : '') + '</div></td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td><td>' +
+        (dead ? 'anulado' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</td></tr>';
+    }).join('');
+  }
+
+  // ---------- Resumen ----------
+  function renderSummary() {
+    if (!S.catalog) { $('sumCards').innerHTML = '<p class="muted">Carga la planilla para ver el resumen.</p>'; $('sumTable').innerHTML = ''; return; }
+    var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
+    var counted = rep.resumen.filter(function (r) { return r.Estado !== 'NO CONTADO'; });
+    var diff = counted.filter(function (r) { return r.Diferencia !== 0; });
+    var unitsC = counted.reduce(function (a, r) { return a + r.Contado; }, 0);
+    var unitsB = S.catalog.items.reduce(function (a, it) { return a + it.stock; }, 0);
+    var nf = rep.noEncontrados.reduce(function (a, r) { return a + r.Cantidad; }, 0);
+    $('sumCards').innerHTML = [
+      ['SKU en catálogo', fmt(S.catalog.items.length)], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
+      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', fmt(unitsB)], ['Unidades no encontradas', fmt(nf)]
+    ].map(function (c) { return '<div class="card"><div class="card-n">' + c[1] + '</div><div class="card-l">' + c[0] + '</div></div>'; }).join('');
+
+    var mode = $('sumMode').value, f = C.fold($('sumFilter').value.trim());
+    var rows, cols;
+    if (mode === 'notfound') { rows = rep.noEncontrados; cols = ['Código leído', 'Cantidad', 'Notas'].concat(rep.lugares); }
+    else {
+      rows = mode === 'diff' ? diff : mode === 'counted' ? counted : mode === 'notcounted' ? rep.resumen.filter(function (r) { return r.Estado === 'NO CONTADO'; }) : rep.resumen;
+      cols = ['SKU', 'Producto', 'Variante', 'Stock Bsale', 'Contado', 'Diferencia'].concat(rep.lugares);
+    }
+    if (f) rows = rows.filter(function (r) { return C.fold(cols.map(function (c) { return r[c]; }).join(' ')).indexOf(f) >= 0; });
+    $('sumTable').querySelector('thead').innerHTML = '<tr>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr>';
+    $('sumTable').querySelector('tbody').innerHTML = rows.slice(0, 1000).map(function (r) {
+      return '<tr>' + cols.map(function (c) {
+        var v = r[c]; var cls = c === 'Diferencia' && v ? (v > 0 ? ' class="pos"' : ' class="neg"') : '';
+        return '<td' + cls + '>' + esc(typeof v === 'number' && c === 'Diferencia' && v > 0 ? '+' + v : v) + '</td>';
+      }).join('') + '</tr>';
+    }).join('') || '<tr><td colspan="' + cols.length + '" class="muted">Nada que mostrar.</td></tr>';
+  }
+
+  function sheet(rows, cols) {
+    var ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{}], { header: cols });
+    ws['!cols'] = cols.map(function (c) { return { wch: Math.min(60, Math.max(8, c.length + 2, c === 'Producto' ? 45 : 0)) }; });
+    return ws;
+  }
+
+  function stamp() { return localStamp(new Date()).replace(/[-: ]/g, '').slice(0, 12); }
+
+  // Archivo para "Toma de inventario" de Bsale: mismas columnas y orden que la plantilla.
+  function tomaRows() {
+    return C.buildToma(S.catalog.items, S.events, { soloContados: !$('optAll').checked });
+  }
+  function checkBeforeToma(next) {
+    if (!S.catalog) { alertBox('Faltan archivos', 'Carga la plantilla de Toma de inventario de Bsale en Configuración.'); return; }
+    if (!S.template) { alertBox('Falta la plantilla', 'Para generar el archivo de carga necesito la plantilla de Toma de inventario de Bsale.'); return; }
+    var T0 = T().bySku;
+    var zeroed = S.catalog.items.filter(function (it) { return !T0[it.sku] && it.stock > 0; });
+    var nf = Object.keys(T().notFound).length;
+    var msgs = [];
+    if ($('optAll').checked && zeroed.length) msgs.push('<b>' + fmt(zeroed.length) + ' SKU con stock en Bsale no fueron contados</b> y quedarán en <b>0</b> (suman ' + fmt(zeroed.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades). Revisa la hoja "No contados" del informe.');
+    if (nf) msgs.push('Hay <b>' + nf + ' códigos no encontrados</b> sin asignar a un SKU; no se incluyen en el archivo.');
+    if (!msgs.length) { next(); return; }
+    openModal('<h2>Antes de descargar</h2><p>' + msgs.join('</p><p>') + '</p><div class="actions"><button class="ghost" id="tNo">Volver</button><button class="primary" id="tYes">Descargar igual</button></div>', function () {
+      $('tNo').onclick = closeModal; $('tYes').onclick = function () { closeModal(); next(); };
+    });
+  }
+  function exportTomaXlsx() {
+    checkBeforeToma(function () {
+      var rows = tomaRows();
+      var aoa = [['SKU', 'Variante', 'Cantidad', 'Serie']].concat(rows.map(function (r) { return [r.sku, r.nombre, r.cantidad, '']; }));
+      var ws = XLSX.utils.aoa_to_sheet(aoa);
+      for (var i = 1; i <= rows.length; i++) { var c = ws['A' + (i + 1)]; c.t = 's'; c.z = '@'; } // SKU siempre como texto
+      ws['!cols'] = [{ wch: 18 }, { wch: 70 }, { wch: 10 }, { wch: 10 }];
+      var wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+      XLSX.writeFile(wb, 'Toma_inventario_Bsale_' + stamp() + '.xlsx');
+    });
+  }
+  function exportTomaHtml() {
+    // Mismo formato que entrega Bsale (tabla HTML con extensión .xls y SKU como ="...").
+    checkBeforeToma(function () {
+      var rows = tomaRows();
+      var html = '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">\n<html xmlns="http://www.w3.org/1999/xhtml" >\n  <head>\n    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />\n  </head>\n  <body>\n    <table>\n  <thead>\n    <tr>\n      <td>SKU</td>\n      <td>Variante</td>\n      <td>Cantidad</td>\n      <td>Serie</td>\n    </tr>\n  </thead>\n  <tbody>\n' +
+        rows.map(function (r) { return '        <tr>\n          <td>="' + esc(r.sku) + '"</td>\n          <td>' + esc(r.nombre) + '</td>\n          <td>' + r.cantidad + '</td>\n        </tr>\n'; }).join('') +
+        '  </tbody>\n</table>\n  </body>\n</html>\n';
+      download('Toma_inventario_Bsale_' + stamp() + '.xls', html, 'application/vnd.ms-excel');
+    });
+  }
+
+  function exportFinal() {
+    if (!S.catalog) { alertBox('Faltan archivos', 'Carga los archivos de Bsale primero.'); return; }
+    var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
+    var wb = XLSX.utils.book_new();
+    var L = rep.lugares;
+    XLSX.utils.book_append_sheet(wb, sheet(rep.resumen, ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar', 'Contado', 'Diferencia', 'Estado'].concat(L)), 'Resumen por SKU');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Lugar', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Coincidencia', 'Anula registro', 'Equipo', 'Persona', 'Nota', 'ID']), 'Registro');
+    var devices = {}; S.events.forEach(function (e) { devices[e.equipo || e.deviceId] = true; });
+    var info = [
+      { 'Dato': 'Generado', 'Valor': localStamp(new Date()) },
+      { 'Dato': 'Plantilla toma de inventario', 'Valor': S.template ? S.template.fileName + ' (cargada ' + S.template.loadedAt + ')' : 'no cargada' },
+      { 'Dato': 'Planilla de stock', 'Valor': S.stock ? S.stock.fileName + ' (cargada ' + S.stock.loadedAt + ')' : 'no cargada' },
+      { 'Dato': 'Sucursal', 'Valor': S.stock && S.stock.meta.Sucursal || '' },
+      { 'Dato': 'Filtro de la planilla de stock', 'Valor': S.stock && S.stock.meta.Filtros || '' },
+      { 'Dato': 'Equipos en el registro', 'Valor': Object.keys(devices).join(', ') },
+      { 'Dato': 'Versión app', 'Valor': VERSION }
+    ];
+    XLSX.utils.book_append_sheet(wb, sheet(info, ['Dato', 'Valor']), 'Info');
+    XLSX.writeFile(wb, 'Informe_inventario_' + stamp() + '.xlsx');
+  }
+
+  // ---------- Archivos de Bsale ----------
+  function rebuildCatalog() {
+    if (!S.template && !S.stock) { S.catalog = null; S.index = C.buildIndex([]); totalsCache = null; return; }
+    var m = C.mergeCatalog(S.template, S.stock);
+    S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
+    S.index = C.buildIndex(S.catalog.items); totalsCache = null;
+  }
+  function readSheetRows(file) {
+    return new Promise(function (res, rej) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        try {
+          var wb = XLSX.read(new Uint8Array(reader.result), { type: 'array' });
+          res(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: null, blankrows: false }));
+        } catch (e) { rej(e); }
+      };
+      reader.onerror = function () { rej(reader.error); };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+  // Reconoce solo si el archivo es la plantilla de toma de inventario o la planilla de stock.
+  function loadBsaleFiles(files) {
+    var list = Array.prototype.slice.call(files), msgs = [], changed = false;
+    function next() {
+      if (!list.length) {
+        $('fileCatalog').value = '';
+        if (!changed) { if (msgs.length) alertBox('Archivos', msgs.join('<br>')); return; }
+        Promise.all([kvSet('template', S.template || null), kvSet('stock', S.stock || null)]).then(function () {
+          rebuildCatalog(); renderCatalogInfo(); updateStatus();
+          alertBox('Archivos cargados', msgs.join('<br><br>'));
+        }).catch(function (err) { alertBox('Error', 'No se pudo guardar: ' + esc(err.message)); });
+        return;
+      }
+      var f = list.shift();
+      readSheetRows(f).then(function (rows) {
+        var head = rows.slice(0, 40).map(function (r) { return (r || []).map(function (c) { return C.cellText(c).toLowerCase(); }).join('|'); }).join('\n');
+        var now = localStamp(new Date());
+        if (head.indexOf('código de barras') >= 0 || head.indexOf('codigo de barras') >= 0) {
+          var p = C.parseBsaleRows(rows);
+          S.stock = { meta: p.meta, items: p.items, warnings: p.warnings, fileName: f.name, loadedAt: now }; changed = true;
+          var filt = (p.meta.Filtros || '').toLowerCase();
+          msgs.push('<b>Planilla de stock</b> (' + esc(f.name) + '): ' + fmt(p.items.length) + ' SKU con código de barras y stock.' +
+            (filt.indexOf('con stock') >= 0 ? '<br><b class="bad-t">Ojo:</b> se exportó con el filtro "Con stock". Los productos con stock 0 no traerán su código de barras (solo se encontrarán por SKU o por nombre). Mejor exportarla sin ese filtro.' : ''));
+        } else {
+          var t = C.parseTemplateRows(rows);
+          S.template = { rows: t.rows, warnings: t.warnings, fileName: f.name, loadedAt: now }; changed = true;
+          msgs.push('<b>Plantilla de toma de inventario</b> (' + esc(f.name) + '): ' + fmt(t.rows.length) + ' SKU.');
+        }
+        next();
+      }).catch(function (err) { msgs.push(esc(f.name) + ': <span class="bad-t">' + esc(err.message) + '</span>'); next(); });
+    }
+    next();
+  }
+  function renderDevices() {
+    var by = {}, v = voidedSet();
+    S.events.forEach(function (e) {
+      if (e.type !== 'conteo') return;
+      var k = e.deviceId || '?';
+      var d = by[k] = by[k] || { equipo: e.equipo || '(sin nombre)', personas: {}, n: 0, u: 0, first: e.local, last: e.local };
+      if (!v[e.id]) { d.n++; d.u += e.cantidad; }
+      if (e.persona) d.personas[e.persona] = true;
+      if (e.equipo) d.equipo = e.equipo;
+      d.last = e.local;
+    });
+    var keys = Object.keys(by);
+    $('deviceTable').innerHTML = keys.length ? '<div class="table-wrap"><table><thead><tr><th>Equipo</th><th>Personas</th><th>Registros</th><th>Unidades</th><th>Desde</th><th>Hasta</th></tr></thead><tbody>' +
+      keys.map(function (k) { var d = by[k]; return '<tr><td>' + esc(d.equipo) + (k === S.deviceId ? ' <b>(este)</b>' : '') + '</td><td>' + esc(Object.keys(d.personas).join(', ')) + '</td><td>' + fmt(d.n) + '</td><td>' + fmt(d.u) + '</td><td>' + esc(d.first) + '</td><td>' + esc(d.last) + '</td></tr>'; }).join('') +
+      '</tbody></table></div>' : '';
+  }
+  function renderCatalogInfo() {
+    var parts = [];
+    parts.push(S.template ? '✔ Plantilla toma de inventario: <b>' + esc(S.template.fileName) + '</b> · ' + fmt(S.template.rows.length) + ' SKU · cargada ' + esc(S.template.loadedAt)
+      : '<span class="bad-t">✘ Falta la plantilla de Toma de inventario (necesaria para el archivo de carga a Bsale)</span>');
+    parts.push(S.stock ? '✔ Planilla de stock: <b>' + esc(S.stock.fileName) + '</b> · ' + fmt(S.stock.items.length) + ' SKU · ' + fmt(S.stock.items.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades' +
+      (S.stock.meta.Sucursal ? ' · ' + esc(S.stock.meta.Sucursal) : '') + (S.stock.meta.Filtros ? ' · Filtro: ' + esc(S.stock.meta.Filtros) : '') + ' · cargada ' + esc(S.stock.loadedAt)
+      : '<span class="bad-t">✘ Falta la planilla de Stock actual (trae los códigos de barras)</span>');
+    if (S.catalog) parts.push('Total para buscar: <b>' + fmt(S.catalog.items.length) + ' SKU</b>');
+    $('catalogInfo').innerHTML = parts.join('<br>');
+    var w = S.catalog ? S.catalog.warnings : [];
+    if (w.length) {
+      $('catalogWarnBox').classList.remove('hidden');
+      $('catalogWarnSum').textContent = w.length + ' observaciones de los archivos';
+      $('catalogWarn').innerHTML = w.slice(0, 300).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('');
+    } else $('catalogWarnBox').classList.add('hidden');
+  }
+
+  // ---------- Respaldo / unir equipos ----------
+  function download(name, text, type) {
+    var blob = new Blob([text], { type: type || 'application/json' });
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function backup() {
+    var now = new Date();
+    var data = { app: 'gd-inventario', version: VERSION, exportedAt: now.toISOString(), deviceId: S.deviceId, equipo: S.settings.device, places: S.places, events: S.events };
+    var name = (S.settings.device || 'equipo').replace(/[^\w-]+/g, '_');
+    download('Conteo_' + name + '_' + localStamp(now).replace(/[-: ]/g, '').slice(0, 12) + '.json', JSON.stringify(data));
+    kvSet('lastBackup', now.toISOString());
+  }
+  function mergeFiles(files) {
+    var list = Array.prototype.slice.call(files), added = 0, msgs = [];
+    var next = function () {
+      if (!list.length) {
+        $('mergeInfo').innerHTML = msgs.join('<br>'); renderDevices();
+        renderAll();
+        alertBox('Conteos importados', msgs.join('<br>') + '<br><br>Registros nuevos en total: <b>' + added + '</b>.');
+        $('fileMerge').value = '';
+        return;
+      }
+      var f = list.shift(), r = new FileReader();
+      r.onload = function () {
+        try {
+          var d = JSON.parse(r.result);
+          if (d.app !== 'gd-inventario' || !Array.isArray(d.events)) throw new Error('no es un respaldo de esta app');
+          var before = S.events.length;
+          var valid = d.events.filter(function (e) { return e && e.id && e.ts && (e.type === 'conteo' || e.type === 'anulacion'); });
+          var merged = C.mergeEvents(S.events, valid);
+          var fresh = merged.filter(function (e) { return !S.events.some(function (x) { return x.id === e.id; }); });
+          putEvents(fresh).then(function () {
+            S.events = merged; totalsCache = null; added += S.events.length - before;
+            (d.places || []).forEach(function (p) { if (S.places.indexOf(p) < 0) S.places.push(p); });
+            return savePlaces();
+          }).then(function () { msgs.push(esc(f.name) + ': ' + fresh.length + ' registros nuevos (equipo ' + esc(d.equipo || '?') + ').'); next(); })
+            .catch(function (err) { msgs.push(esc(f.name) + ': error ' + esc(err.message)); next(); });
+        } catch (err) { msgs.push(esc(f.name) + ': ' + esc(err.message) + '.'); next(); }
+      };
+      r.readAsText(f);
+    };
+    next();
+  }
+
+  // ---------- Cámara ----------
+  var camRunning = false, camStream, camTimer, lastCam = '', lastCamCount = 0;
+  // Lector por cámara: usa el detector del navegador (Chrome Android) o ZXing (iPhone y otros).
+  function makeDetector() {
+    if ('BarcodeDetector' in window) {
+      var d;
+      try { d = new window.BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'itf', 'qr_code'] }); }
+      catch (e) { d = new window.BarcodeDetector(); }
+      return function (v) { return d.detect(v).then(function (c) { return c && c.length ? c[0].rawValue : null; }); };
+    }
+    if (window.ZXing) {
+      var Z = window.ZXing, hints = new Map();
+      hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E,
+        Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.CODE_93, Z.BarcodeFormat.ITF, Z.BarcodeFormat.QR_CODE]);
+      hints.set(Z.DecodeHintType.TRY_HARDER, true);
+      var reader = new Z.MultiFormatReader(); reader.setHints(hints);
+      var canvas = document.createElement('canvas'), ctx2 = canvas.getContext('2d', { willReadFrequently: true });
+      return function (v) {
+        return new Promise(function (res) {
+          var w = v.videoWidth, h = v.videoHeight; if (!w || !h) return res(null);
+          var sc = Math.min(1, 960 / w); canvas.width = Math.round(w * sc); canvas.height = Math.round(h * sc);
+          ctx2.drawImage(v, 0, 0, canvas.width, canvas.height);
+          try {
+            var src = new Z.HTMLCanvasElementLuminanceSource(canvas);
+            var r = reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(src)));
+            res(r ? r.getText() : null);
+          } catch (e) { res(null); }
+        });
+      };
+    }
+    return null;
+  }
+  function startCamera() {
+    var detect = makeDetector();
+    if (!detect || !navigator.mediaDevices) {
+      alertBox('Cámara no disponible', 'Este navegador no permite leer códigos con la cámara. Usa el lector de códigos o escribe el código.');
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }).then(function (stream) {
+      camStream = stream; camRunning = true; lastCam = ''; lastCamCount = 0;
+      var v = $('camVideo'); v.srcObject = stream; v.setAttribute('playsinline', ''); v.play();
+      $('camBox').classList.remove('hidden');
+      $('camMsg').textContent = 'Apunta al código de barras';
+      var tick = function () {
+        if (!camRunning) return;
+        if (modalOpen || v.readyState < 2) { camTimer = setTimeout(tick, 250); return; }
+        detect(v).then(function (val) {
+          if (val) {
+            if (val === lastCam) lastCamCount++; else { lastCam = val; lastCamCount = 1; }
+            $('camMsg').textContent = 'Leyendo ' + val + '…';
+            if (lastCamCount >= 2) { // dos lecturas iguales seguidas para evitar errores
+              lastCam = ''; lastCamCount = 0;
+              handleCode(val, 'camara');
+              camTimer = setTimeout(tick, 1200); return;
+            }
+          }
+          camTimer = setTimeout(tick, 150);
+        }).catch(function () { camTimer = setTimeout(tick, 300); });
+      };
+      tick();
+    }).catch(function (err) { alertBox('No se pudo abrir la cámara', esc(err.message)); });
+  }
+  function stopCamera() {
+    camRunning = false; clearTimeout(camTimer);
+    if (camStream) camStream.getTracks().forEach(function (t) { t.stop(); });
+    camStream = null; $('camBox').classList.add('hidden'); focusScan();
+  }
+
+  // ---------- Pestañas ----------
+  var currentTab = 'scan';
+  function renderTab(t) {
+    if (t === 'log') renderLog();
+    else if (t === 'summary') renderSummary();
+    else if (t === 'setup') { renderCatalogInfo(); renderPlaces(); renderDevices(); }
+    else renderRecent();
+  }
+  function showTab(t) {
+    currentTab = t;
+    document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('active', b.dataset.tab === t); });
+    document.querySelectorAll('.tab').forEach(function (s) { s.classList.toggle('active', s.id === 'tab-' + t); });
+    if (t !== 'scan' && camRunning) stopCamera();
+    renderTab(t); focusScan();
+  }
+  function renderAll() { renderPlaces(); renderRecent(); renderCatalogInfo(); updateStatus(); renderTab(currentTab); }
+
+  // ---------- Eventos de la interfaz ----------
+  function bind() {
+    document.querySelectorAll('.tabs button').forEach(function (b) { b.onclick = function () { showTab(b.dataset.tab); }; });
+    $('scanForm').onsubmit = function (e) { e.preventDefault(); var v = $('scanInput').value; $('scanInput').value = ''; handleCode(v, 'teclado'); };
+    $('btnCamera').onclick = function () { camRunning ? stopCamera() : startCamera(); };
+    $('btnCamClose').onclick = stopCamera;
+    $('btnSearchName').onclick = function () {
+      if (!S.place) { alertBox('Falta el lugar', 'Elige en qué lugar estás.'); return; }
+      if (!S.catalog) { alertBox('Falta la planilla', 'Carga la planilla primero.'); return; }
+      searchByName('');
+    };
+    $('placeSel').onchange = function () { S.place = this.value; kvSet('place', S.place); updateStatus(); renderRecent(); flash(S.place ? 'Ahora estás en: ' + S.place : 'Sin lugar', !!S.place); focusScan(); };
+    $('btnPlaces').onclick = function () { showTab('setup'); setTimeout(function () { $('placeNew').focus(); }, 50); };
+    $('placeForm').onsubmit = function (e) {
+      e.preventDefault();
+      var n = $('placeNew').value.trim();
+      if (!n) return;
+      if (S.places.some(function (p) { return p.toLowerCase() === n.toLowerCase(); })) { alertBox('Ya existe', 'Ese lugar ya está en la lista.'); return; }
+      S.places.push(n); if (!S.place) S.place = n;
+      $('placeNew').value = '';
+      savePlaces().then(renderPlaces);
+    };
+    $('placeList').onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.del != null) {
+        var p = S.places[+b.dataset.del];
+        var n = S.events.filter(function (x) { return x.lugar === p; }).length;
+        openModal('<h2>¿Quitar "' + esc(p) + '"?</h2><p>' + (n ? 'Tiene ' + n + ' registros, que se conservan con ese nombre de lugar. Solo deja de aparecer en la lista para elegir.' : 'No tiene registros.') + '</p>' +
+          '<div class="actions"><button class="ghost" id="dNo">Cancelar</button><button class="danger" id="dYes">Quitar</button></div>', function () {
+            $('dNo').onclick = closeModal;
+            $('dYes').onclick = function () { S.places.splice(+b.dataset.del, 1); if (S.place === p) S.place = ''; savePlaces().then(function () { closeModal(); renderPlaces(); }); };
+          });
+      } else if (b.dataset.ren != null) {
+        var i = +b.dataset.ren, old = S.places[i];
+        var used = S.events.some(function (x) { return x.lugar === old; });
+        openModal('<h2>Renombrar lugar</h2>' + (used ? '<p class="muted">Los registros ya hechos mantienen el nombre anterior ("' + esc(old) + '"), para no alterar el historial.</p>' : '') +
+          '<input id="rnIn" value="' + esc(old) + '"><div class="actions"><button class="ghost" id="rnNo">Cancelar</button><button class="primary" id="rnYes">Guardar</button></div>', function () {
+            $('rnIn').focus();
+            $('rnNo').onclick = closeModal;
+            $('rnYes').onclick = function () {
+              var nn = $('rnIn').value.trim(); if (!nn) return;
+              S.places[i] = nn; if (S.place === old) S.place = nn;
+              savePlaces().then(function () { closeModal(); renderPlaces(); });
+            };
+          });
+      }
+    };
+    document.body.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-void]'); if (!b) return;
+      var ev = S.events.filter(function (x) { return x.id === b.dataset.void; })[0];
+      voidEvent(ev);
+    });
+    $('logPlace').onchange = renderLog; $('logFilter').oninput = renderLog;
+    $('sumMode').onchange = renderSummary; $('sumFilter').oninput = renderSummary;
+    $('btnExport').onclick = exportFinal;
+    $('fileCatalog').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
+    $('btnTomaXlsx').onclick = exportTomaXlsx; $('btnTomaXls').onclick = exportTomaHtml;
+    $('btnBackup').onclick = backup;
+    $('fileMerge').onchange = function () { if (this.files.length) mergeFiles(this.files); };
+    $('btnWipe').onclick = function () {
+      openModal('<h2 class="bad-t">Borrar todo el registro</h2><p>Se borrarán los ' + S.events.length + ' registros de este equipo. Antes se descargará un respaldo automáticamente.</p><p>Escribe <b>BORRAR</b> para confirmar.</p>' +
+        '<input id="wIn" autocomplete="off"><div class="actions"><button class="ghost" id="wNo">Cancelar</button><button class="danger" id="wYes">Borrar</button></div>', function () {
+          $('wIn').focus(); $('wNo').onclick = closeModal;
+          $('wYes').onclick = function () {
+            if ($('wIn').value.trim().toUpperCase() !== 'BORRAR') return;
+            backup();
+            clearEvents().then(function () { S.events = []; totalsCache = null; closeModal(); renderAll(); flash('Registro borrado', false); });
+          };
+        });
+    };
+    ['cfgDevice', 'cfgPerson', 'cfgSound', 'cfgFast', 'cfgBigQty', 'cfgShowBsale'].forEach(function (id) {
+      $(id).onchange = function () {
+        S.settings.device = $('cfgDevice').value.trim(); S.settings.person = $('cfgPerson').value.trim();
+        S.settings.sound = $('cfgSound').checked; S.settings.fast = $('cfgFast').checked; S.settings.showBsale = $('cfgShowBsale').checked;
+        S.settings.bigQty = Math.max(1, parseInt($('cfgBigQty').value, 10) || 30);
+        kvSet('settings', S.settings); updateStatus();
+      };
+    });
+    // Con lector físico: si no hay nada enfocado, las teclas van al campo de escaneo.
+    document.addEventListener('keydown', function (e) {
+      if (modalOpen || currentTab !== 'scan') return;
+      var a = document.activeElement;
+      if (a && (a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA')) return;
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) $('scanInput').focus();
+    });
+    window.addEventListener('beforeunload', function () { if (camRunning) stopCamera(); });
+  }
+
+  // ---------- Inicio ----------
+  function init() {
+    $('versionInfo').textContent = 'Versión ' + VERSION + ' · Los datos se guardan solo en este equipo.';
+    openDB().then(function (d) {
+      db = d;
+      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock')]);
+    }).then(function (r) {
+      S.template = r[0] || null; S.stock = r[6] || null; rebuildCatalog();
+      S.places = r[1] || []; S.place = r[2] || '';
+      if (S.place && S.places.indexOf(S.place) < 0) S.place = '';
+      if (r[3]) Object.keys(r[3]).forEach(function (k) { S.settings[k] = r[3][k]; });
+      S.deviceId = r[4] || uid(); if (!r[4]) kvSet('deviceId', S.deviceId);
+      S.events = r[5]; sortEvents();
+      $('cfgDevice').value = S.settings.device; $('cfgPerson').value = S.settings.person;
+      $('cfgSound').checked = S.settings.sound; $('cfgFast').checked = S.settings.fast; $('cfgShowBsale').checked = !!S.settings.showBsale; $('cfgBigQty').value = S.settings.bigQty;
+      bind(); renderAll(); focusScan();
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    }).catch(function (err) {
+      document.body.innerHTML = '<p style="padding:20px">No se pudo abrir el almacenamiento del navegador: ' + esc(err.message) + '. No uses modo incógnito.</p>';
+    });
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+  init();
+})();

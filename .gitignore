@@ -1,0 +1,8 @@
+# Nunca subir datos de la tienda al repositorio (es público)
+*.xls
+*.xlsx
+*.xlsm
+*.csv
+*.json
+*.zip
+!package.json

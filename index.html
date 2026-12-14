@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f2a44">
+<title>Conteo de inventario · Guild Dreams</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="place-row">
+    <label for="placeSel" class="place-label">Estoy en:</label>
+    <select id="placeSel" aria-label="Lugar actual"></select>
+    <button id="btnPlaces" class="ghost small" title="Administrar lugares">Lugares</button>
+  </div>
+  <div class="status-row">
+    <span id="stCatalog">Sin planilla cargada</span>
+    <span id="stPlace"></span>
+    <span id="stSaved" class="ok">Guardado en este equipo</span>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button data-tab="scan" class="active">Escanear</button>
+  <button data-tab="log">Registro</button>
+  <button data-tab="summary">Resumen</button>
+  <button data-tab="setup">Configuración</button>
+</nav>
+
+<main>
+  <!-- ESCANEAR -->
+  <section id="tab-scan" class="tab active">
+    <div id="noPlaceWarn" class="warn hidden">Primero elige o agrega el lugar donde estás contando.</div>
+    <div id="noCatalogWarn" class="warn hidden">Carga la planilla de stock de Bsale en <b>Configuración</b> antes de empezar.</div>
+    <div id="fastBanner" class="fast hidden">MODO RÁPIDO: cada lectura suma 1 sin preguntar</div>
+    <form id="scanForm" autocomplete="off">
+      <input id="scanInput" inputmode="text" enterkeyhint="go" placeholder="Escanea o escribe un código y presiona Enter" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="scan-buttons">
+        <button type="submit" class="primary">Buscar</button>
+        <button type="button" id="btnCamera">Cámara</button>
+        <button type="button" id="btnSearchName">Buscar por nombre</button>
+      </div>
+    </form>
+    <div id="camBox" class="hidden">
+      <video id="camVideo" playsinline muted></video>
+      <div class="cam-msg" id="camMsg">Apunta al código de barras</div>
+      <button id="btnCamClose" class="ghost">Cerrar cámara</button>
+    </div>
+    <h3>Últimos registros en este equipo</h3>
+    <ol id="recentList" class="recent"></ol>
+  </section>
+
+  <!-- REGISTRO -->
+  <section id="tab-log" class="tab">
+    <div class="filters">
+      <select id="logPlace"><option value="">Todos los lugares</option></select>
+      <input id="logFilter" placeholder="Filtrar por SKU, producto o código">
+    </div>
+    <p class="muted" id="logCount"></p>
+    <div class="table-wrap"><table id="logTable"><thead><tr><th>N°</th><th>Fecha y hora</th><th>Lugar</th><th>Producto</th><th>SKU</th><th>Cant.</th><th></th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <!-- RESUMEN -->
+  <section id="tab-summary" class="tab">
+    <div class="cards" id="sumCards"></div>
+    <div class="filters">
+      <select id="sumMode">
+        <option value="diff">Con diferencia</option>
+        <option value="counted">Contados</option>
+        <option value="notcounted">No contados</option>
+        <option value="notfound">Códigos no encontrados</option>
+        <option value="all">Todos</option>
+      </select>
+      <input id="sumFilter" placeholder="Filtrar">
+    </div>
+    <div class="table-wrap"><table id="sumTable"><thead></thead><tbody></tbody></table></div>
+    <div class="export-box">
+      <h3>Archivo para subir a Bsale (Toma de inventario)</h3>
+      <p class="muted">Mismas columnas y orden que la plantilla de Bsale: SKU, Variante, Cantidad, Serie. Una línea por SKU con el total contado sumando todos los lugares y equipos importados.</p>
+      <label class="check"><input type="checkbox" id="optAll" checked> Incluir todos los SKU de la plantilla (los no contados van con cantidad 0)</label>
+      <div class="scan-buttons">
+        <button id="btnTomaXlsx" class="primary">Descargar para Bsale (.xlsx)</button>
+        <button id="btnTomaXls">Formato idéntico a la plantilla (.xls)</button>
+      </div>
+      <h3>Informe completo</h3>
+      <button id="btnExport">Descargar informe (Excel)</button>
+      <p class="muted">Resumen por SKU con stock Bsale, contado, diferencia y desglose por lugar; no contados que tienen stock; códigos no encontrados; registro completo en orden con fecha y hora.</p>
+    </div>
+  </section>
+
+  <!-- CONFIGURACIÓN -->
+  <section id="tab-setup" class="tab">
+    <div class="box">
+      <h3>1. Archivos de Bsale</h3>
+      <p class="muted">Selecciona los dos archivos (puedes elegirlos juntos):<br>
+      • <b>Plantilla de Toma de inventario</b> (Inventario.xls): lista completa de SKU y formato para subir el resultado.<br>
+      • <b>Stock actual</b> exportado <b>sin el filtro "Con stock"</b>: trae los códigos de barras y el stock de Bsale.<br>
+      Los archivos quedan solo en este equipo.</p>
+      <input type="file" id="fileCatalog" accept=".xlsx,.xls,.csv,.html" multiple>
+      <div id="catalogInfo" class="muted"></div>
+      <details id="catalogWarnBox" class="hidden"><summary id="catalogWarnSum"></summary><ul id="catalogWarn"></ul></details>
+    </div>
+    <div class="box">
+      <h3>2. Este equipo</h3>
+      <label>Nombre del equipo <input id="cfgDevice" placeholder="Ej: Celular 1"></label>
+      <label>Persona que cuenta <input id="cfgPerson" placeholder="Tu nombre"></label>
+      <label class="check"><input type="checkbox" id="cfgSound" checked> Sonidos</label>
+      <label class="check"><input type="checkbox" id="cfgFast"> Modo rápido (cada lectura exacta suma 1 sin preguntar la cantidad)</label>
+      <label class="check"><input type="checkbox" id="cfgShowBsale"> Mostrar el stock de Bsale al contar (recomendado: apagado, para contar "a ciegas" sin dejarse influir)</label>
+      <label>Pedir confirmación si la cantidad es mayor a <input id="cfgBigQty" type="number" min="1" value="30"></label>
+    </div>
+    <div class="box">
+      <h3>3. Lugares</h3>
+      <ul id="placeList" class="place-list"></ul>
+      <form id="placeForm" class="inline"><input id="placeNew" placeholder="Nuevo lugar (Ej: Bodega A)"><button class="primary">Agregar</button></form>
+    </div>
+    <div class="box">
+      <h3>4. Juntar conteos de varios equipos</h3>
+      <p class="muted">Cada celular o computador exporta su conteo y en el equipo que hará la planilla final se importan los archivos de los demás. Los registros no se duplican aunque importes el mismo archivo dos veces. Exportar también sirve como respaldo: hazlo cada cierto rato.</p>
+      <button id="btnBackup" class="primary">Exportar mi conteo (archivo .json)</button>
+      <label class="file-btn">Importar conteos de otros equipos <input type="file" id="fileMerge" accept=".json,application/json" multiple></label>
+      <div id="mergeInfo" class="muted"></div>
+      <div id="deviceTable"></div>
+      </div>
+    <div class="box danger-box">
+      <h3>Zona peligrosa</h3>
+      <button id="btnWipe" class="danger">Borrar todo el registro de conteo</button>
+    </div>
+    <p class="muted small" id="versionInfo"></p>
+  </section>
+</main>
+
+<!-- Diálogo genérico -->
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card" id="modalCard"></div>
+</div>
+
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/zxing.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
