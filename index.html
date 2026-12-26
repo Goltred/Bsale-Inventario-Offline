@@ -38,13 +38,13 @@
   <section id="tab-scan" class="tab active">
     <div id="noPlaceWarn" class="warn hidden">Elige arriba el sector donde estás contando.</div>
     <div id="noCatalogWarn" class="warn hidden">Carga la plantilla de Toma de inventario de Bsale en <b>Ajustes</b> antes de empezar.</div>
-    <div id="fastBanner" class="fast hidden">MODO RÁPIDO: cada lectura exacta suma 1 sin preguntar</div>
     <form id="scanForm" autocomplete="off" class="search-box">
       <input id="scanInput" type="search" inputmode="search" enterkeyhint="search" placeholder="Escanea, o escribe código, SKU o nombre" autocomplete="off" autocapitalize="off" spellcheck="false">
       <button type="button" id="btnCamera" class="cam-btn" title="Leer con la cámara" aria-label="Leer con la cámara">
         <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M3 5h3V3H1v5h2zm18 0v3h2V3h-5v2zM3 16H1v5h5v-2H3zm18 3h-3v2h5v-5h-2zM6 7h1v10H6zm3 0h2v10H9zm4 0h1v10h-1zm3 0h2v10h-2z"/></svg>
       </button>
     </form>
+    <label id="fastBox" class="switch"><input type="checkbox" id="cfgFast" role="switch"><span class="track"></span><span><b>Modo rápido</b><small id="fastHint"></small></span></label>
     <div id="liveResults" class="live hidden"></div>
     <div id="camBox" class="hidden">
       <video id="camVideo" playsinline muted></video>
@@ -114,7 +114,6 @@
       <h3>2. Este equipo</h3>
       <label>Identificador del equipo <input id="cfgDevice" placeholder="Ej: Celular 1"></label>
       <label class="check"><input type="checkbox" id="cfgSound" checked> Sonidos</label>
-      <label class="check"><input type="checkbox" id="cfgFast"> Modo rápido (cada lectura exacta suma 1 sin preguntar la cantidad)</label>
       <label class="check"><input type="checkbox" id="cfgShowBsale"> Mostrar el stock de Bsale al contar (recomendado: apagado, para contar "a ciegas")</label>
       <label>Pedir confirmación si la cantidad es mayor a <input id="cfgBigQty" type="number" min="1" value="30"></label>
     </div>
@@ -137,6 +136,15 @@
       </div>
       <div id="mergeInfo" class="muted"></div>
       <div id="deviceTable"></div>
+    </div>
+    <div class="box">
+      <h3>5. Cajas selladas</h3>
+      <p class="muted">Relación entre el código de una caja sellada y el sobre que está en Bsale. Al escanear la caja, la app pregunta cuántas cajas son y registra los sobres. También viaja dentro de "Exportar mi conteo".</p>
+      <ul id="boxList" class="place-list"></ul>
+      <div class="btn-row">
+        <button id="btnBoxesExport">Exportar cajas</button>
+        <label class="file-btn">Importar cajas <input type="file" id="fileBoxes" accept=".json,application/json"></label>
+      </div>
     </div>
     <div class="box danger-box">
       <h3>Zona peligrosa</h3>

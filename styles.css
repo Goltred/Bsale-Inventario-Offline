@@ -88,7 +88,6 @@ h3 { margin: 20px 0 10px; font-size: 13px; letter-spacing: .18em; text-transform
 h3::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, var(--line2), transparent); }
 
 .warn { background: rgba(224,165,38,.08); border-left: 3px solid var(--acc); padding: 10px 12px; margin-bottom: 10px; }
-.fast { background: repeating-linear-gradient(-45deg, #3b2a05 0 10px, #2a1e04 10px 20px); color: var(--acc); padding: 8px; margin-bottom: 10px; font-weight: 800; text-align: center; letter-spacing: .1em; }
 
 /* Buscador único */
 .search-box { display: flex; gap: 8px; align-items: stretch; position: relative; }
@@ -178,3 +177,25 @@ form.inline { display: flex; gap: 8px; }
 .flash.show { transform: translate(-50%, 0); }
 .flash.flash-bad { background: #2a0e0b; color: var(--bad); border-color: var(--bad); }
 @media (max-width: 480px) { .brand-sub { display: none; } }
+
+/* Interruptor de modo rápido */
+.switch { display: flex; align-items: center; gap: 12px; margin: 10px 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line2); cursor: pointer; color: var(--ink); font-size: 15px; letter-spacing: .03em; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch small { display: block; color: var(--muted); font-size: 12px; }
+.track { flex: none; width: 50px; height: 26px; background: #0a0d09; border: 1px solid var(--line2); position: relative; }
+.track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 18px; background: var(--muted); transition: transform .15s; }
+.switch.on { border-color: var(--acc); background: repeating-linear-gradient(-45deg, #2b2006 0 10px, #211904 10px 20px); }
+.switch.on .track { border-color: var(--acc); } .switch.on .track::after { background: var(--acc); transform: translateX(22px); }
+.switch.on small { color: var(--acc); }
+.switch:focus-within { outline: 2px solid var(--acc); }
+
+/* Cantidad: operaciones y cajas */
+.qbtn { font-size: 20px; }
+.ops { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 8px; }
+.ops button { padding: 9px 0; font: 700 19px var(--mono); color: var(--olive); }
+.qty-res { min-height: 1.5em; font: 700 17px var(--mono); color: var(--ok); }
+.seg { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 10px; }
+.seg button { clip-path: none; }
+.seg button.on { background: var(--acc); color: var(--acc-ink); box-shadow: none; }
+.nf-tag { display: inline-block; margin-top: 6px; padding: 2px 8px; border: 1px solid var(--bad); color: var(--bad); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+.li-actions { flex: none; }

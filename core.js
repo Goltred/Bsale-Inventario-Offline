@@ -257,6 +257,55 @@
     return { bySku: bySku, notFound: notFound };
   }
 
+  /* Productos "no encontrados" ya registrados y vigentes, por código leído. Se comportan como un producto
+     provisorio: la siguiente lectura del mismo código reutiliza el nombre. Manda la nota más reciente. */
+  function knownNotFound(events) {
+    var out = {};
+    activeEvents(events).forEach(function (e) {
+      if (e.sku || !e.codigo) return;
+      var prev = out[e.codigo];
+      out[e.codigo] = { nf: true, codigo: e.codigo, sku: '', barcode: '', producto: e.nota || (prev ? prev.producto : ''), variante: '', stock: null };
+    });
+    return out;
+  }
+
+  /* Calcula una cantidad escrita como número u operación: 288x5, 24*6+10, (12+3)x2.
+     Devuelve { value, expr } (expr vacío si es un número solo) o { error, barcode }. No usa eval. */
+  function parseQty(text) {
+    var t = String(text == null ? '' : text).replace(/\s+/g, '').replace(/[x×]/gi, '*').replace(/[−–]/g, '-');
+    if (!t) return { error: 'Escribe una cantidad.' };
+    if (/\d{6,}/.test(t)) return { error: 'Eso parece un código de barras, no una cantidad. Registra primero este producto.', barcode: true };
+    if (!/^[\d+*()\-]+$/.test(t)) return { error: 'Usa solo números y las operaciones x, + y -.' };
+    var i = 0, bad = false;
+    function factor() {
+      if (t[i] === '(') { i++; var v = sum(); if (t[i] !== ')') bad = true; i++; return v; }
+      var m = /^\d+/.exec(t.slice(i));
+      if (!m) { bad = true; i = t.length; return 0; }
+      i += m[0].length; return parseInt(m[0], 10);
+    }
+    function product() { var v = factor(); while (!bad && t[i] === '*') { i++; v *= factor(); } return v; }
+    function sum() { var v = product(); while (!bad && (t[i] === '+' || t[i] === '-')) { var op = t[i++]; var w = product(); v = op === '+' ? v + w : v - w; } return v; }
+    var value = sum();
+    if (bad || i !== t.length) return { error: 'La operación está incompleta.' };
+    if (value < 1) return { error: 'La cantidad debe ser 1 o más. Para corregir, anula el registro.' };
+    if (value > 99999) return { error: 'La cantidad es demasiado grande.' };
+    return { value: value, expr: /^\d+$/.test(t) ? '' : t.replace(/\*/g, '×') };
+  }
+
+  /* Une las relaciones caja sellada -> sobre de dos equipos. Para cada código manda la más reciente
+     (los borrados se guardan marcados, para que no reaparezcan al importar). */
+  function mergeBoxes(a, b) {
+    var out = {};
+    [a || {}, b || {}].forEach(function (src) {
+      Object.keys(src).forEach(function (k) {
+        var x = src[k], code = norm(k);
+        if (!x || !x.sku || !(x.porCaja >= 1)) return;
+        if (!out[code] || String(x.ts || '') > String(out[code].ts || '')) out[code] = x;
+      });
+    });
+    return out;
+  }
+
   /* Une registros de varios equipos sin duplicar (por id). Devuelve ordenado por fecha. */
   function mergeEvents(a, b) {
     var seen = {}, out = [];
@@ -312,15 +361,15 @@
     var registro = events.slice().sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; }).map(function (e, i) {
       return {
         'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': e.lugar || '', 'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : 'Conteo',
-        'Código leído': e.codigo || '', 'SKU': e.sku || '', 'Producto': e.producto || '', 'Variante': e.variante || '',
-        'Cantidad': e.type === 'anulacion' ? '' : e.cantidad, 'Coincidencia': e.match || '', 'Anula registro': e.anulaN || '',
+        'Código leído': e.codigo || '', 'SKU': e.sku || e.codigo || '', 'Producto': e.producto || (e.sku || e.type === 'anulacion' ? '' : 'NO ENCONTRADO: ' + (e.nota || '')), 'Variante': e.variante || '',
+        'Cantidad': e.type === 'anulacion' ? '' : e.cantidad, 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': e.match || '', 'Anula registro': e.anulaN || '',
         'Equipo': e.equipo || '', 'Nota': e.nota || '', 'ID': e.id
       };
     });
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };
   }
 
-  var api = { nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
+  var api = { knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
     lookup: lookup, searchText: searchText, activeEvents: activeEvents, totals: totals, mergeEvents: mergeEvents, buildReport: buildReport, fold: fold };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(this);

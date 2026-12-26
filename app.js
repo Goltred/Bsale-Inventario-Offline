@@ -1,7 +1,7 @@
 /* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
 (function () {
   'use strict';
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var C = window.Core;
 
   // ---------- Utilidades ----------
@@ -57,12 +57,13 @@
 
   // ---------- Estado ----------
   var S = {
-    catalog: null, template: null, stock: null, index: C.buildIndex([]), events: [], places: [], place: '',
+    catalog: null, template: null, stock: null, index: C.buildIndex([]), events: [], places: [], place: '', boxes: {}, bySku: {},
     settings: { device: '', sound: true, fast: false, bigQty: 30, showBsale: false }, deviceId: ''
   };
   var totalsCache = null;
   function sortEvents() { S.events.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; }); totalsCache = null; }
   function T() { if (!totalsCache) totalsCache = C.totals(S.events); return totalsCache; }
+  function NF() { var t = T(); return t.nf || (t.nf = C.knownNotFound(S.events)); } // no encontrados ya registrados, por código
   function voidedSet() { var v = {}; S.events.forEach(function (e) { if (e.type === 'anulacion') v[e.anula] = e; }); return v; }
 
   function setSaved(ok, msg) {
@@ -72,10 +73,11 @@
   }
 
   // ---------- Sonido y vibración ----------
+  // Vibración: una corta = un registro guardado; una larga = no se guardó o falta algo. Leer un código no vibra.
   var actx;
   function beep(kind) {
     try {
-      if (navigator.vibrate) navigator.vibrate(kind === 'ok' ? 60 : kind === 'choose' ? [60, 60, 60] : [300, 100, 300]);
+      if (navigator.vibrate && (kind === 'save' || kind === 'error')) navigator.vibrate(kind === 'save' ? 70 : 450);
     } catch (e) {}
     if (!S.settings.sound) return;
     try {
@@ -145,7 +147,8 @@
     $('stPlace').textContent = S.place ? (S.place + ': ' + fmt(n) + ' unidades') : '';
     $('noPlaceWarn').classList.toggle('hidden', !!S.place);
     $('noCatalogWarn').classList.toggle('hidden', !!S.catalog);
-    $('fastBanner').classList.toggle('hidden', !S.settings.fast);
+    $('fastBox').classList.toggle('on', S.settings.fast);
+    $('fastHint').textContent = S.settings.fast ? 'Activado: cada lectura suma 1 sin preguntar' : 'Apagado: pregunta la cantidad';
     document.body.classList.toggle('no-place', !S.place);
   }
 
@@ -155,22 +158,37 @@
     if (!code) return;
     if (!S.place) { beep('error'); alertBox('Falta el sector', 'Elige arriba en qué sector estás antes de escanear.', function () { $('placeSel').focus(); }); return; }
     if (!S.catalog) { beep('error'); alertBox('Falta la plantilla', 'Carga la plantilla de Toma de inventario de Bsale en Ajustes.'); return; }
-    var r = C.lookup(S.index, code);
+    var r = C.lookup(S.index, code), box = getBox(code), nf = NF()[code];
+    if (box) { beep('ok'); askQty(S.bySku[box.sku], code, 'caja sellada', box); return; }
+    // Un código ya registrado como "no encontrado" se reconoce con el mismo nombre.
+    if (nf && r.kind !== 'exact') {
+      if (r.kind === 'choose' && r.reason !== 'parcial') r.options = [nf].concat(r.options);
+      else {
+        if (S.settings.fast) { record(nf, 1, code, 'no encontrado, repetido (rápido)'); return; }
+        beep('ok'); askQty(nf, code, 'no encontrado, repetido'); return;
+      }
+    }
     if (r.kind === 'exact') {
-      beep('ok');
       if (S.settings.fast) { record(r.item, 1, code, 'exacta (rápido)'); return; }
+      beep('ok');
       askQty(r.item, code, 'exacta');
     } else if (r.kind === 'choose') {
       beep('choose');
       chooseItem(r, code);
     } else {
       // Sin coincidencia por código: probar por nombre (lo escrito puede ser parte del nombre).
-      var byName = C.searchText(S.index, String(raw), 60);
-      if (byName.length === 1) { beep('ok'); askQty(byName[0], '', 'búsqueda: ' + String(raw).trim()); return; }
+      var byName = searchAll(String(raw), 60);
+      if (byName.length === 1) { beep('ok'); askQty(byName[0], byName[0].codigo || '', 'búsqueda: ' + String(raw).trim()); return; }
       if (byName.length > 1) { beep('choose'); chooseItem({ reason: 'nombre', options: byName, code: String(raw).trim() }, String(raw).trim()); return; }
       beep('error');
       notFound(code);
     }
+  }
+
+  // Busca por nombre en Bsale y entre los productos no encontrados que ya se registraron.
+  function searchAll(q, limit) {
+    var nf = NF(), list = Object.keys(nf).map(function (k) { return Object.assign({}, nf[k], { nombreBsale: k }); });
+    return C.searchText({ items: list }, q, limit).concat(C.searchText(S.index, q, limit)).slice(0, limit);
   }
 
   // Resultados en vivo mientras se escribe (código, SKU o nombre).
@@ -180,7 +198,7 @@
     q = String(q || '').trim();
     if (q.length < 2 || !S.catalog) { hideLive(); return; }
     var r = C.lookup(S.index, q), seen = {}, list = [];
-    (r.kind === 'exact' ? [r.item] : r.options).concat(C.searchText(S.index, q, 40)).forEach(function (it) { if (it && !seen[it.sku]) { seen[it.sku] = 1; list.push(it); } });
+    (r.kind === 'exact' ? [r.item] : r.options).concat(searchAll(q, 40)).forEach(function (it) { var k = it && (it.sku || 'nf ' + it.codigo); if (it && !seen[k]) { seen[k] = 1; list.push(it); } });
     liveItems = list.slice(0, 40);
     var box = $('liveResults');
     box.innerHTML = liveItems.length ? '<div class="live-head">' + liveItems.length + (liveItems.length === 40 ? '+' : '') + ' resultados · Enter busca el código exacto</div>' + liveItems.map(optionRow).join('')
@@ -189,62 +207,150 @@
   }
 
   function itemCard(it, code) {
-    var t = T().bySku[it.sku];
+    var t = it.nf ? T().notFound[it.codigo] : T().bySku[it.sku];
     var here = t && t.porLugar[S.place] ? t.porLugar[S.place] : 0;
     var lugares = t ? Object.keys(t.porLugar).map(function (p) { return esc(p) + ': ' + fmt(t.porLugar[p]); }).join(' · ') : 'nada todavía';
     return '<div class="item-card">' +
       '<div class="item-name">' + esc(it.producto) + '</div>' +
       (it.variante ? '<div class="item-variant">' + esc(it.variante) + '</div>' : '') +
-      '<div class="item-codes">SKU <b>' + esc(it.sku) + '</b>' + (it.barcode && it.barcode !== it.sku ? ' · Código ' + esc(it.barcode) : '') + (code && code !== it.sku && code !== it.barcode ? ' · Leído ' + esc(code) : '') + '</div>' +
+      (it.nf ? '<div class="nf-tag">No encontrado en Bsale</div>' : '') +
+      '<div class="item-codes">' + (it.nf ? 'Código' : 'SKU') + ' <b>' + esc(it.sku || it.codigo) + '</b>' + (it.barcode && it.barcode !== it.sku ? ' · Código ' + esc(it.barcode) : '') + (code && code !== it.sku && code !== it.barcode && !it.nf ? ' · Leído ' + esc(code) : '') + '</div>' +
       '<div class="item-stats">' + (S.settings.showBsale && it.stock != null ? '<span>Bsale: <b>' + fmt(it.stock) + '</b>' + (it.porDespachar ? ' (por despachar ' + fmt(it.porDespachar) + ')' : '') + '</span>' : '') +
       '<span>Contado total: <b>' + fmt(t ? t.total : 0) + '</b></span><span>Aquí: <b>' + fmt(here) + '</b></span></div>' +
       '<div class="muted small">Por sector: ' + lugares + '</div></div>';
   }
 
-  function askQty(it, code, match) {
+  // Pide la cantidad. Con "box" (caja sellada) pregunta cuántas cajas y registra el total de sobres.
+  function askQty(it, code, match, box) {
+    var byBox = !!box;
+    var own = box ? C.lookup(S.index, code) : null; // la caja puede tener además su propio SKU en Bsale
     openModal(
-      '<h2>¿Cuántas unidades?</h2>' + itemCard(it, code) +
+      '<h2 id="qTitle"></h2>' + itemCard(it, code) +
       '<div class="place-badge">SECTOR <b>' + esc(S.place) + '</b></div>' +
-      '<div class="qty-row"><button class="qbtn" data-d="-1">−</button><input id="qtyIn" inputmode="numeric" pattern="[0-9]*" value="1" autocomplete="off"><button class="qbtn" data-d="1">+</button></div>' +
+      (box ? '<div class="seg"><button id="qBoxes">Cajas de ' + fmt(box.porCaja) + '</button><button id="qLoose">Sobres sueltos</button></div>' : '') +
+      '<div class="qty-row"><button class="qbtn" data-d="-1">−1</button><input id="qtyIn" inputmode="numeric" value="1" autocomplete="off" aria-label="Cantidad u operación"><button class="qbtn" data-d="1">+1</button></div>' +
+      '<div class="ops">' + ['×', '+', '-', '(', ')'].map(function (o) { return '<button data-op="' + o + '">' + o + '</button>'; }).join('') + '</div>' +
       '<div class="quick">' + [1, 2, 3, 4, 5, 6, 10, 12, 20, 24].map(function (n) { return '<button data-q="' + n + '">' + n + '</button>'; }).join('') + '</div>' +
-      '<div id="qtyErr" class="err"></div>' +
-      '<div class="actions"><button class="ghost" id="qCancel">Cancelar</button><button class="ghost" id="qOther">No es este producto</button><button class="primary big" id="qOk">Registrar</button></div>',
+      '<div id="qtyRes" class="qty-res"></div><div id="qtyErr" class="err"></div>' +
+      '<div class="actions"><button class="ghost" id="qCancel">Cancelar</button><button class="ghost" id="qOther">No es este producto</button>' +
+      (!box && code ? '<button class="ghost" id="qMakeBox">Es una caja sellada</button>' : '') +
+      (own && own.kind === 'exact' && own.item !== it ? '<button class="ghost" id="qOwn">Registrar la caja con su SKU</button>' : '') +
+      '<button class="primary big" id="qOk">Registrar</button></div>',
       function (card) {
-        var inp = $('qtyIn');
-        inp.focus(); inp.select();
-        card.querySelectorAll('.qbtn').forEach(function (b) { b.onclick = function () { var v = parseInt(inp.value, 10) || 0; inp.value = Math.max(1, v + parseInt(b.dataset.d, 10)); inp.focus(); }; });
-        card.querySelectorAll('.quick button').forEach(function (b) { b.onclick = function () { inp.value = b.dataset.q; inp.focus(); }; });
-        $('qCancel').onclick = closeModal;
-        $('qOther').onclick = function () { closeModal(); searchByName(it.producto.split(':')[0]); };
-        var confirmBig = false;
-        function submit() {
-          var txt = inp.value.trim();
-          if (!/^\d+$/.test(txt)) { $('qtyErr').textContent = 'Escribe un número entero.'; beep('error'); inp.select(); return; }
-          if (txt.length >= 6) {
-            // Probablemente el lector escribió un código de barras en el campo de cantidad.
-            $('qtyErr').textContent = 'Eso parece un código de barras, no una cantidad. Registra primero este producto.';
-            beep('error'); inp.value = '1'; inp.select(); return;
-          }
-          var q = parseInt(txt, 10);
-          if (q < 1) { $('qtyErr').textContent = 'La cantidad debe ser 1 o más. Para corregir, anula el registro.'; beep('error'); return; }
-          if (q > (S.settings.bigQty || 30) && !confirmBig) {
-            confirmBig = true;
-            $('qtyErr').textContent = '¿Seguro que son ' + fmt(q) + ' unidades? Presiona Registrar de nuevo para confirmar.';
-            beep('choose'); $('qOk').focus(); return;
-          }
-          closeModal();
-          record(it, q, code, match);
+        var inp = $('qtyIn'), confirmBig = false;
+        function refresh() {
+          confirmBig = false; $('qtyErr').textContent = '';
+          $('qTitle').textContent = byBox ? '¿Cuántas cajas?' : box ? '¿Cuántos sobres?' : '¿Cuántas unidades?';
+          if (box) { $('qBoxes').classList.toggle('on', byBox); $('qLoose').classList.toggle('on', !byBox); }
+          var p = C.parseQty(inp.value);
+          $('qtyRes').textContent = p.error ? '' : byBox ? fmt(p.value) + (p.value === 1 ? ' caja × ' : ' cajas × ') + fmt(box.porCaja) + ' = ' + fmt(p.value * box.porCaja) + ' sobres' : p.expr ? p.expr + ' = ' + fmt(p.value) : '';
         }
-        inp.oninput = function () { confirmBig = false; $('qtyErr').textContent = ''; };
+        // Los botones no le quitan el foco al campo, para no cerrar el teclado ni perder el cursor.
+        card.querySelectorAll('.qbtn, .ops button, .quick button, .seg button').forEach(function (b) { b.onpointerdown = b.onmousedown = function (e) { e.preventDefault(); }; });
+        card.querySelectorAll('.qbtn').forEach(function (b) { b.onclick = function () { var p = C.parseQty(inp.value); inp.value = Math.max(1, (p.value || 0) + parseInt(b.dataset.d, 10)); refresh(); }; });
+        card.querySelectorAll('.quick button').forEach(function (b) { b.onclick = function () { inp.value = b.dataset.q; refresh(); }; });
+        card.querySelectorAll('.ops button').forEach(function (b) {
+          b.onclick = function () { var n = inp.value.length; inp.setSelectionRange(n, n); inp.value += b.dataset.op; inp.focus(); refresh(); };
+        });
+        if (box) {
+          $('qBoxes').onclick = function () { byBox = true; refresh(); };
+          $('qLoose').onclick = function () { byBox = false; refresh(); };
+        }
+        $('qCancel').onclick = closeModal;
+        $('qOther').onclick = function () { closeModal(); if (it.nf) notFound(code); else searchByName(it.producto.split(':')[0]); };
+        if ($('qMakeBox')) $('qMakeBox').onclick = function () { closeModal(); defineBox(code, !it.nf && code !== it.sku && code !== it.barcode ? it : null); };
+        if ($('qOwn')) $('qOwn').onclick = function () { closeModal(); askQty(own.item, code, 'exacta'); };
+        function submit() {
+          var p = C.parseQty(inp.value);
+          if (p.error) {
+            // Si el lector escribió un código de barras en este campo, se rechaza.
+            if (p.barcode) { inp.value = '1'; refresh(); }
+            $('qtyErr').textContent = p.error; beep('error'); inp.focus(); if (p.barcode) inp.select(); return;
+          }
+          if (p.value > (S.settings.bigQty || 30) && !confirmBig) {
+            $('qtyErr').textContent = '¿Seguro que son ' + fmt(p.value) + (byBox ? ' cajas' : ' unidades') + '? Presiona Registrar de nuevo para confirmar.';
+            confirmBig = true; beep('choose'); inp.focus(); return;
+          }
+          var total = byBox ? p.value * box.porCaja : p.value;
+          if (total > 99999) { $('qtyErr').textContent = 'La cantidad es demasiado grande.'; beep('error'); return; }
+          var extra = {};
+          if (p.expr) extra.operacion = p.expr;
+          if (byBox) { extra.cajas = p.value; extra.sobresPorCaja = box.porCaja; }
+          closeModal();
+          record(it, total, code, box && !byBox ? 'caja sellada (sobres sueltos)' : match, '', extra);
+        }
+        inp.oninput = refresh;
         inp.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } else if (e.key === 'Escape') closeModal(); };
         $('qOk').onclick = submit;
+        refresh(); inp.focus(); inp.select();
       });
   }
 
+  // ---------- Cajas selladas ----------
+  // Relación local: código de la caja -> SKU del sobre y cuántos sobres trae. La caja no se crea en Bsale.
+  function getBox(code) { var b = S.boxes[code]; return b && !b.borrada && S.bySku[b.sku] ? b : null; }
+  function saveBox(code, data) {
+    var next = Object.assign({}, S.boxes); next[code] = Object.assign({ codigo: code, ts: new Date().toISOString() }, data);
+    return kvSet('boxes', next).then(function () { S.boxes = next; renderBoxes(); });
+  }
+  function askPerBox(code, it, done) {
+    var old = S.boxes[code];
+    openModal('<h2>Sobres por caja</h2><p class="muted">Caja: <b>' + esc(code) + '</b></p><div class="item-card"><div class="item-name">' + esc(it.producto) + '</div>' +
+      (it.variante ? '<div class="item-variant">' + esc(it.variante) + '</div>' : '') + '<div class="item-codes">SKU <b>' + esc(it.sku) + '</b></div></div>' +
+      '<label>¿Cuántos sobres trae una caja sellada? <input id="bxQty" inputmode="numeric" autocomplete="off" value="' + (old && !old.borrada ? old.porCaja : '') + '" placeholder="Ej: 24"></label><div id="bxErr" class="err"></div>' +
+      '<div class="actions"><button class="ghost" id="bxNo">Cancelar</button><button class="primary" id="bxOk">Guardar</button></div>', function () {
+        $('bxQty').focus(); $('bxNo').onclick = closeModal;
+        function ok() {
+          var p = C.parseQty($('bxQty').value);
+          if (p.error || p.value > 9999) { $('bxErr').textContent = p.error || 'Es una cantidad demasiado grande para una caja.'; beep('error'); return; }
+          saveBox(code, { sku: it.sku, producto: it.producto, variante: it.variante, porCaja: p.value }).then(function () { closeModal(); done(); })
+            .catch(function (err) { alertBox('No se pudo guardar', esc(err.message)); });
+        }
+        $('bxOk').onclick = ok;
+        $('bxQty').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); ok(); } };
+      });
+  }
+  function defineBox(code, it) {
+    function withItem(x) {
+      if (x.sku === code || x.barcode === code) { alertBox('Es el mismo código', 'Ese código es el del propio sobre. Para ingresar varias cajas usa una operación en la cantidad, por ejemplo 24x3.'); return; }
+      askPerBox(code, x, function () { askQty(x, code, 'caja sellada', S.boxes[code]); });
+    }
+    if (it) withItem(it); else searchByName('', code, withItem, '¿Qué sobre trae la caja?', true);
+  }
+  function renderBoxes() {
+    var keys = Object.keys(S.boxes).filter(function (k) { return !S.boxes[k].borrada; });
+    $('boxList').innerHTML = keys.map(function (k) {
+      var b = S.boxes[k];
+      return '<li><span>' + esc(b.producto) + (b.variante ? ' — ' + esc(b.variante) : '') + '<br><small class="muted">Caja ' + esc(k) + ' · SKU ' + esc(b.sku) + ' · ' + fmt(b.porCaja) + ' sobres por caja' +
+        (S.catalog && !S.bySku[b.sku] ? ' · <span class="bad-t">el SKU no está en la plantilla</span>' : '') + '</small></span>' +
+        '<span class="li-actions"><button class="ghost small" data-boxedit="' + esc(k) + '">Editar</button> <button class="ghost small" data-boxdel="' + esc(k) + '">Quitar</button></span></li>';
+    }).join('') || '<li class="muted">Aún no hay cajas. Escanea una caja sellada y elige "Es una caja sellada".</li>';
+  }
+  function exportBoxes() {
+    if (!Object.keys(S.boxes).length) { alertBox('Sin cajas', 'Todavía no hay cajas selladas para exportar.'); return; }
+    download('Cajas_selladas.json', JSON.stringify({ app: 'gd-inventario-cajas', version: VERSION, cajas: S.boxes }, null, 1));
+  }
+  function mergeInBoxes(cajas) {
+    var next = C.mergeBoxes(S.boxes, cajas);
+    return kvSet('boxes', next).then(function () { S.boxes = next; renderBoxes(); });
+  }
+  function importBoxes(file) {
+    var r = new FileReader();
+    r.onload = function () {
+      try {
+        var d = JSON.parse(r.result);
+        if ((d.app !== 'gd-inventario-cajas' && d.app !== 'gd-inventario') || !d.cajas) throw new Error('El archivo no trae cajas selladas de esta app.');
+        mergeInBoxes(d.cajas).then(function () { alertBox('Cajas importadas', 'La lista de cajas selladas quedó actualizada.'); })
+          .catch(function (err) { alertBox('No se pudo importar', esc(err.message)); });
+      } catch (e) { alertBox('No se pudo importar', esc(e.message)); }
+    };
+    r.readAsText(file);
+  }
+
   function optionRow(it, i) {
-    var t = T().bySku[it.sku];
+    var t = it.nf ? T().notFound[it.codigo] : T().bySku[it.sku];
     return '<button class="opt" data-i="' + i + '"><span class="opt-name">' + esc(it.producto) + (it.variante ? ' — <b>' + esc(it.variante) + '</b>' : '') + '</span>' +
-      '<span class="opt-meta">SKU ' + esc(it.sku) + (it.barcode !== it.sku ? ' · Cód. ' + esc(it.barcode) : '') + (S.settings.showBsale && it.stock != null ? ' · Bsale ' + fmt(it.stock) : '') + ' · Contado ' + fmt(t ? t.total : 0) + '</span></button>';
+      '<span class="opt-meta">' + (it.nf ? 'No encontrado en Bsale · ' + esc(it.codigo) : 'SKU ' + esc(it.sku)) + (it.barcode !== it.sku ? ' · Cód. ' + esc(it.barcode) : '') + (S.settings.showBsale && it.stock != null ? ' · Bsale ' + fmt(it.stock) : '') + ' · Contado ' + fmt(t ? t.total : 0) + '</span></button>';
   }
 
   function chooseItem(r, code) {
@@ -252,25 +358,27 @@
       r.reason === 'repetido' ? 'Este código está en varios productos. ¿Cuál es?' : r.reason === 'nombre' ? r.options.length + ' productos coinciden. ¿Cuál es?' : 'No hay coincidencia exacta. ¿Es alguno de estos?';
     openModal('<h2>' + esc(title) + '</h2><p class="muted">' + (r.reason === 'nombre' ? 'Búsqueda' : 'Código leído') + ': <b>' + esc(code) + '</b> · Sector: <b>' + esc(S.place) + '</b></p>' +
       '<div class="opts">' + r.options.map(optionRow).join('') + '</div>' +
-      '<div class="actions"><button class="ghost" id="cCancel">Cancelar</button><button class="ghost" id="cName">Buscar por nombre</button><button class="ghost" id="cNF">Ninguno: registrar como no encontrado</button></div>',
+      '<div class="actions"><button class="ghost" id="cCancel">Cancelar</button><button class="ghost" id="cName">Buscar por nombre</button>' + (r.reason === 'nombre' ? '' : '<button class="ghost" id="cBox">Es una caja sellada</button>') + '<button class="ghost" id="cNF">Ninguno: registrar como no encontrado</button></div>',
       function (card) {
         card.querySelectorAll('.opt').forEach(function (b) {
-          b.onclick = function () { var it = r.options[+b.dataset.i]; closeModal(); askQty(it, r.reason === 'nombre' ? '' : code, r.reason === 'parcial' ? 'parcial (elegido)' : r.reason === 'nombre' ? 'búsqueda: ' + code : 'variante (elegida)'); };
+          b.onclick = function () { var it = r.options[+b.dataset.i]; closeModal(); askQty(it, it.nf ? it.codigo : r.reason === 'nombre' ? '' : code, r.reason === 'parcial' ? 'parcial (elegido)' : r.reason === 'nombre' ? 'búsqueda: ' + code : 'variante (elegida)'); };
         });
         // No se enfoca ninguna opción: así un Enter del lector no elige una por accidente.
         card.setAttribute('tabindex', '-1'); card.focus();
         $('cCancel').onclick = closeModal;
         $('cName').onclick = function () { closeModal(); searchByName('', code); };
+        if ($('cBox')) $('cBox').onclick = function () { closeModal(); defineBox(code); };
         $('cNF').onclick = function () { closeModal(); registerNotFound(code); };
       });
   }
 
   function notFound(code) {
     openModal('<h2 class="bad-t">Código no encontrado</h2><p>No hay ningún producto con el código <b>' + esc(code) + '</b> en la planilla cargada.</p>' +
-      '<div class="actions col"><button class="primary" id="nName">Buscar el producto por nombre</button><button id="nReg">Registrar como no encontrado (con nota)</button><button class="ghost" id="nCancel">Cancelar (leí mal)</button></div>',
+      '<div class="actions col"><button class="primary" id="nName">Buscar el producto por nombre</button><button id="nBox">Es una caja sellada de sobres</button><button id="nReg">Registrar como no encontrado (con nota)</button><button class="ghost" id="nCancel">Cancelar (leí mal)</button></div>',
       function (card) {
         card.setAttribute('tabindex', '-1'); card.focus();
         $('nName').onclick = function () { closeModal(); searchByName('', code); };
+        $('nBox').onclick = function () { closeModal(); defineBox(code); };
         $('nReg').onclick = function () { closeModal(); registerNotFound(code); };
         $('nCancel').onclick = closeModal;
       });
@@ -279,26 +387,26 @@
   function registerNotFound(code) {
     openModal('<h2>Registrar sin producto</h2><p class="muted">Código: <b>' + esc(code || '(sin código)') + '</b> · Sector: <b>' + esc(S.place) + '</b></p>' +
       '<label>Describe el producto <input id="nfNote" placeholder="Ej: Catan edición 2024, caja dañada"></label>' +
-      '<label>Cantidad <input id="nfQty" inputmode="numeric" value="1"></label><div id="nfErr" class="err"></div>' +
+      '<label>Cantidad (acepta operaciones, ej. 24x3) <input id="nfQty" inputmode="numeric" value="1"></label><div id="nfErr" class="err"></div>' +
       '<div class="actions"><button class="ghost" id="nfCancel">Cancelar</button><button class="primary" id="nfOk">Registrar</button></div>',
       function () {
         $('nfNote').focus();
         $('nfCancel').onclick = closeModal;
         function ok() {
-          var q = $('nfQty').value.trim();
-          if (!/^\d{1,5}$/.test(q) || +q < 1) { $('nfErr').textContent = 'Cantidad inválida.'; return; }
+          var p = C.parseQty($('nfQty').value);
+          if (p.error) { $('nfErr').textContent = p.error; return; }
           if (!$('nfNote').value.trim()) { $('nfErr').textContent = 'Escribe qué producto es, para poder ubicarlo después.'; return; }
           var note = $('nfNote').value.trim();
           closeModal();
-          record(null, +q, code, 'no encontrado', note);
+          record(null, p.value, code, 'no encontrado', note, p.expr ? { operacion: p.expr } : null);
         }
         $('nfOk').onclick = ok;
         $('nfQty').onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); ok(); } };
       });
   }
 
-  function searchByName(q, code, onPick, title) {
-    openModal('<h2>' + esc(title || 'Buscar por nombre') + '</h2>' + (code ? '<p class="muted">Código leído: <b>' + esc(code) + '</b> (quedará anotado en el registro)</p>' : '') +
+  function searchByName(q, code, onPick, title, isBox) {
+    openModal('<h2>' + esc(title || 'Buscar por nombre') + '</h2>' + (code ? '<p class="muted">Código leído: <b>' + esc(code) + '</b>' + (isBox ? '. Busca el sobre tal como está en Bsale.' : ' (quedará anotado en el registro)') + '</p>' : '') +
       '<input id="sQ" placeholder="Escribe parte del nombre, variante o SKU" value="' + esc(q || '') + '" autocomplete="off">' +
       '<div class="opts" id="sRes"></div><div class="actions"><button class="ghost" id="sCancel">Cancelar</button></div>',
       function () {
@@ -315,20 +423,23 @@
       });
   }
 
-  function record(it, qty, code, match, note) {
+  function record(it, qty, code, match, note, extra) {
     var now = new Date();
+    if (it && it.nf) { note = it.producto; it = null; } // no encontrado repetido: mismo código y mismo nombre
     var e = {
       id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: S.place,
       codigo: code || '', sku: it ? it.sku : '', barcode: it ? it.barcode : '', producto: it ? it.producto : '', variante: it ? it.variante : '',
       cantidad: qty, match: match, nota: note || '', equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION
     };
+    if (extra) Object.keys(extra).forEach(function (k) { e[k] = extra[k]; });
     S.events.push(e); totalsCache = null; if (e.match === LEARN) learnCodes();
     putEvents([e]).then(function () {
       setSaved(true, 'Guardado ' + e.local.slice(11));
       beep('save');
-      flash(it ? ('+' + qty + ' ' + it.producto + (it.variante ? ' — ' + it.variante : '')) : ('+' + qty + ' no encontrado: ' + (note || code)), true);
+      flash(it ? ('+' + fmt(qty) + ' ' + it.producto + (it.variante ? ' — ' + it.variante : '')) : ('+' + qty + ' no encontrado: ' + (note || code)), true);
     }).catch(function (err) {
       setSaved(false);
+      beep('error');
       alertBox('No se pudo guardar', 'El registro NO quedó guardado: ' + esc(err.message) + '. Vuelve a intentarlo.');
       S.events = S.events.filter(function (x) { return x.id !== e.id; }); totalsCache = null;
     }).then(function () { renderRecent(); updateStatus(); if (currentTab !== 'scan') renderTab(currentTab); });
@@ -363,13 +474,17 @@
     clearTimeout(flashTimer); flashTimer = setTimeout(function () { el.classList.remove('show'); }, 2500);
   }
 
+  // Detalle de cómo se llegó a la cantidad: cajas u operación.
+  function qtyDetail(e) {
+    return (e.cajas ? ' · ' + fmt(e.cajas) + (e.cajas === 1 ? ' caja × ' : ' cajas × ') + fmt(e.sobresPorCaja) : '') + (e.operacion ? ' · ' + e.operacion : '');
+  }
   function renderRecent() {
     var v = voidedSet();
     var mine = S.events.filter(function (e) { return e.type === 'conteo' && e.deviceId === S.deviceId; }).slice(-15).reverse();
     $('recentList').innerHTML = mine.map(function (e) {
       var dead = !!v[e.id];
       return '<li class="' + (dead ? 'voided' : '') + '"><div><b>+' + e.cantidad + '</b> ' + esc(e.producto || ('NO ENCONTRADO: ' + (e.nota || ''))) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(e.lugar) + ' · ' + esc(e.sku || e.codigo) + (dead ? ' · ANULADO' : '') + '</div></div>' +
+        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(e.lugar) + ' · ' + esc(e.sku || e.codigo) + esc(qtyDetail(e)) + (dead ? ' · ANULADO' : '') + '</div></div>' +
         (dead ? '' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</li>';
     }).join('') || '<li class="muted">Todavía no hay registros.</li>';
   }
@@ -388,7 +503,7 @@
       if (e.type === 'anulacion') return '<tr class="void-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">ANULA: ' + esc(e.anulaN) + '</td><td></td></tr>';
       var dead = !!v[e.id];
       return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.match) + (e.equipo ? ' · ' + esc(e.equipo) : '') + '</div></td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td><td>' +
+        '<div class="muted small">' + esc(e.match) + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + '</div></td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td><td>' +
         (dead ? 'anulado' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</td></tr>';
     }).join('');
   }
@@ -515,7 +630,7 @@
     XLSX.utils.book_append_sheet(wb, sheet(rep.resumen, ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar', 'Contado', 'Diferencia', 'Estado'].concat(L)), 'Resumen por SKU');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
-    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Coincidencia', 'Anula registro', 'Equipo', 'Nota', 'ID']), 'Registro');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Cajas', 'Sobres por caja', 'Operación', 'Coincidencia', 'Anula registro', 'Equipo', 'Nota', 'ID']), 'Registro');
     var devices = {}; S.events.forEach(function (e) { devices[e.equipo || e.deviceId] = true; });
     var info = [
       { 'Dato': 'Generado', 'Valor': localStamp(new Date()) },
@@ -532,9 +647,10 @@
 
   // ---------- Archivos de Bsale ----------
   function rebuildCatalog() {
-    if (!S.template && !S.stock) { S.catalog = null; S.index = C.buildIndex([]); totalsCache = null; return; }
+    if (!S.template && !S.stock) { S.catalog = null; S.bySku = {}; S.index = C.buildIndex([]); totalsCache = null; return; }
     var m = C.mergeCatalog(S.template, S.stock);
     S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
+    S.bySku = {}; S.catalog.items.forEach(function (it) { S.bySku[it.sku] = it; });
     S.index = C.buildIndex(S.catalog.items); totalsCache = null;
     learnCodes();
   }
@@ -543,8 +659,7 @@
   var LEARN = 'búsqueda por nombre (código no calzó)';
   function learnCodes() {
     if (!S.catalog) return;
-    var bySku = {}, v = voidedSet();
-    S.catalog.items.forEach(function (it) { bySku[it.sku] = it; });
+    var bySku = S.bySku, v = voidedSet();
     S.events.forEach(function (e) {
       if (e.type === 'conteo' && e.match === LEARN && e.codigo && e.sku && !v[e.id] && bySku[e.sku] && !S.index.exact[e.codigo]) {
         S.index.exact[e.codigo] = [bySku[e.sku]];
@@ -665,7 +780,7 @@
   }
   function backup() {
     var now = new Date();
-    var data = { app: 'gd-inventario', version: VERSION, exportedAt: now.toISOString(), deviceId: S.deviceId, equipo: S.settings.device, places: S.places, events: S.events };
+    var data = { app: 'gd-inventario', version: VERSION, exportedAt: now.toISOString(), deviceId: S.deviceId, equipo: S.settings.device, places: S.places, cajas: S.boxes, events: S.events };
     var name = (S.settings.device || 'equipo').replace(/[^\w-]+/g, '_');
     download('Conteo_' + name + '_' + localStamp(now).replace(/[-: ]/g, '').slice(0, 12) + '.json', JSON.stringify(data));
     kvSet('lastBackup', now.toISOString());
@@ -685,15 +800,24 @@
         try {
           var d = JSON.parse(r.result);
           if (d.app !== 'gd-inventario' || !Array.isArray(d.events)) throw new Error('no es un respaldo de esta app');
-          var before = S.events.length;
+          var before = S.events.length, have = {};
+          S.events.forEach(function (e) { have[e.id] = true; });
           var valid = d.events.filter(function (e) { return e && e.id && e.ts && (e.type === 'conteo' || e.type === 'anulacion'); });
           var merged = C.mergeEvents(S.events, valid);
-          var fresh = merged.filter(function (e) { return !S.events.some(function (x) { return x.id === e.id; }); });
+          var fresh = merged.filter(function (e) { return !have[e.id]; });
           putEvents(fresh).then(function () {
             S.events = merged; totalsCache = null; added += S.events.length - before; learnCodes();
             (d.places || []).forEach(function (p) { if (S.places.indexOf(p) < 0) S.places.push(p); });
             return savePlaces();
-          }).then(function () { msgs.push(esc(f.name) + ': ' + fresh.length + ' registros nuevos (equipo ' + esc(d.equipo || '?') + ').'); next(); })
+          }).then(function () { return d.cajas ? mergeInBoxes(d.cajas) : null; }).then(allEvents).then(function (saved) {
+            // Comprobación: cada registro del archivo tiene que haber quedado guardado, sin cambios de cantidad ni SKU.
+            var byId = {}; saved.forEach(function (e) { byId[e.id] = e; });
+            var wrong = valid.filter(function (e) { var x = byId[e.id]; return !x || x.cantidad !== e.cantidad || x.sku !== e.sku || x.codigo !== e.codigo; }).length;
+            var omitted = d.events.length - valid.length;
+            msgs.push('<b>' + esc(d.equipo || f.name) + '</b>: ' + d.events.length + ' registros en el archivo, ' + fresh.length + ' nuevos, ' + (valid.length - fresh.length) + ' ya estaban.' +
+              (wrong || omitted ? ' <b class="bad-t">Atención: ' + (wrong + omitted) + ' no se importaron bien. No sigas y guarda el archivo original.</b>' : ' Verificados.'));
+            next();
+          })
             .catch(function (err) { msgs.push(esc(f.name) + ': error ' + esc(err.message)); next(); });
         } catch (err) { msgs.push(esc(f.name) + ': ' + esc(err.message) + '.'); next(); }
       };
@@ -703,7 +827,7 @@
   }
 
   // ---------- Cámara ----------
-  var camRunning = false, camStream, camTimer, lastCam = '', lastCamCount = 0;
+  var camRunning = false, camStream, camTimer, lastCam = '', lastCamCount = 0, camHold = '', camHoldAt = 0;
   // Lector por cámara: usa el detector del navegador (Chrome Android) o ZXing (iPhone y otros).
   function makeDetector() {
     if ('BarcodeDetector' in window) {
@@ -741,21 +865,26 @@
       return;
     }
     navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }).then(function (stream) {
-      camStream = stream; camRunning = true; lastCam = ''; lastCamCount = 0;
+      camStream = stream; camRunning = true; lastCam = ''; lastCamCount = 0; camHold = '';
       var v = $('camVideo'); v.srcObject = stream; v.setAttribute('playsinline', ''); v.play();
       $('camBox').classList.remove('hidden');
       $('camMsg').textContent = 'Apunta al código de barras';
       var tick = function () {
         if (!camRunning) return;
+        if (modalOpen) camHoldAt = Date.now();
         if (modalOpen || v.readyState < 2) { camTimer = setTimeout(tick, 250); return; }
         detect(v).then(function (val) {
-          if (val) {
+          // El mismo código no se cuenta de nuevo mientras siga frente a la cámara.
+          if (val && val === camHold && Date.now() - camHoldAt < 1200) {
+            camHoldAt = Date.now(); $('camMsg').textContent = 'Ya leído. Aleja la cámara para leerlo otra vez';
+          } else if (val) {
             if (val === lastCam) lastCamCount++; else { lastCam = val; lastCamCount = 1; }
             $('camMsg').textContent = 'Leyendo ' + val + '…';
             if (lastCamCount >= 2) { // dos lecturas iguales seguidas para evitar errores
               lastCam = ''; lastCamCount = 0;
+              camHold = val; camHoldAt = Date.now();
               handleCode(val, 'camara');
-              camTimer = setTimeout(tick, 1200); return;
+              camTimer = setTimeout(tick, 400); return;
             }
           }
           camTimer = setTimeout(tick, 150);
@@ -775,7 +904,7 @@
   function renderTab(t) {
     if (t === 'log') renderLog();
     else if (t === 'summary') renderSummary();
-    else if (t === 'setup') { renderCatalogInfo(); renderPlaces(); renderDevices(); }
+    else if (t === 'setup') { renderCatalogInfo(); renderPlaces(); renderBoxes(); renderDevices(); }
     else renderRecent();
   }
   function showTab(t) {
@@ -797,7 +926,7 @@
       var it = liveItems[+b.dataset.i]; var q = $('scanInput').value;
       $('scanInput').value = ''; hideLive();
       if (!S.place) { beep('error'); alertBox('Falta el sector', 'Elige arriba en qué sector estás.'); return; }
-      askQty(it, '', 'búsqueda: ' + q.trim());
+      askQty(it, it.codigo || '', 'búsqueda: ' + q.trim());
     };
     $('btnCamera').onclick = function () { camRunning ? stopCamera() : startCamera(); };
     $('btnCamClose').onclick = stopCamera;
@@ -850,6 +979,20 @@
     $('btnStockClear').onclick = function () { S.stock = null; kvSet('stock', null).then(function () { rebuildCatalog(); renderCatalogInfo(); updateStatus(); }); };
     $('btnPlacesExport').onclick = exportPlaces;
     $('filePlaces').onchange = function () { if (this.files[0]) importPlaces(this.files[0]); this.value = ''; };
+    $('btnBoxesExport').onclick = exportBoxes;
+    $('fileBoxes').onchange = function () { if (this.files[0]) importBoxes(this.files[0]); this.value = ''; };
+    $('boxList').onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      var k = b.dataset.boxedit || b.dataset.boxdel, box = S.boxes[k];
+      if (b.dataset.boxedit) { askPerBox(k, box, function () { flash('Caja actualizada', true); }); return; }
+      openModal('<h2>¿Quitar esta caja?</h2><p>' + esc(box.producto) + ', caja ' + esc(k) + '.</p><p class="muted">Los registros ya hechos no cambian.</p><div class="actions"><button class="ghost" id="bdNo">Cancelar</button><button class="danger" id="bdYes">Quitar</button></div>', function () {
+        $('bdNo').onclick = closeModal;
+        $('bdYes').onclick = function () {
+          saveBox(k, { sku: box.sku, producto: box.producto, variante: box.variante, porCaja: box.porCaja, borrada: true }).then(closeModal)
+            .catch(function (err) { alertBox('No se pudo quitar', esc(err.message)); });
+        };
+      });
+    };
     $('btnTomaXlsx').onclick = exportTomaXlsx; $('btnTomaXls').onclick = exportTomaHtml;
     $('btnBackup').onclick = backup;
     $('fileMerge').onchange = function () { if (this.files.length) mergeFiles(this.files); };
@@ -869,7 +1012,7 @@
         S.settings.device = $('cfgDevice').value.trim();
         S.settings.sound = $('cfgSound').checked; S.settings.fast = $('cfgFast').checked; S.settings.showBsale = $('cfgShowBsale').checked;
         S.settings.bigQty = Math.max(1, parseInt($('cfgBigQty').value, 10) || 30);
-        kvSet('settings', S.settings); updateStatus();
+        kvSet('settings', S.settings); updateStatus(); focusScan();
       };
     });
     // Con lector físico: si no hay nada enfocado, las teclas van al campo de escaneo.
@@ -887,9 +1030,9 @@
     $('versionInfo').textContent = 'Versión ' + VERSION + ' · Los datos se guardan solo en este equipo.';
     openDB().then(function (d) {
       db = d;
-      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock')]);
+      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock'), kvGet('boxes')]);
     }).then(function (r) {
-      S.template = r[0] || null; S.stock = r[6] || null; rebuildCatalog();
+      S.template = r[0] || null; S.stock = r[6] || null; S.boxes = r[7] || {}; rebuildCatalog();
       S.places = r[1] || []; S.place = r[2] || '';
       if (S.place && S.places.indexOf(S.place) < 0) S.place = '';
       if (r[3]) Object.keys(r[3]).forEach(function (k) { S.settings[k] = r[3][k]; });
