@@ -1,7 +1,7 @@
 /* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
 (function () {
   'use strict';
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var C = window.Core;
 
   // ---------- Utilidades ----------
@@ -64,6 +64,7 @@
   function sortEvents() { S.events.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; }); totalsCache = null; }
   function T() { if (!totalsCache) totalsCache = C.totals(S.events); return totalsCache; }
   function NF() { var t = T(); return t.nf || (t.nf = C.knownNotFound(S.events)); } // no encontrados ya registrados, por código
+  function placeOf(e) { var t = T(); if (!t.moved) t.moved = C.movedPlaces(S.events); return t.moved[e.id] || e.lugar; } // sector actual del registro
   function voidedSet() { var v = {}; S.events.forEach(function (e) { if (e.type === 'anulacion') v[e.anula] = e; }); return v; }
 
   function setSaved(ok, msg) {
@@ -448,14 +449,14 @@
   function voidEvent(target) {
     if (!target || target.type !== 'conteo') return;
     if (voidedSet()[target.id]) return;
-    var desc = (target.producto || target.nota || target.codigo) + ' ×' + target.cantidad + ' (' + target.local + ', ' + target.lugar + ')';
+    var desc = (target.producto || target.nota || target.codigo) + ' ×' + target.cantidad + ' (' + target.local + ', ' + placeOf(target) + ')';
     openModal('<h2>¿Anular este registro?</h2><p>' + esc(desc) + '</p><p class="muted">El registro original no se borra: queda una anulación en el historial con fecha y hora.</p>' +
       '<div class="actions"><button class="ghost" id="vNo">No</button><button class="danger" id="vYes">Sí, anular</button></div>', function () {
         $('vNo').focus();
         $('vNo').onclick = closeModal;
         $('vYes').onclick = function () {
           var now = new Date();
-          var a = { id: uid(), type: 'anulacion', anula: target.id, anulaN: desc, ts: now.toISOString(), local: localStamp(now), lugar: target.lugar,
+          var a = { id: uid(), type: 'anulacion', anula: target.id, anulaN: desc, ts: now.toISOString(), local: localStamp(now), lugar: placeOf(target),
             codigo: target.codigo, sku: target.sku, barcode: target.barcode, producto: target.producto, variante: target.variante, cantidad: 0,
             equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION };
           S.events.push(a); totalsCache = null;
@@ -463,6 +464,49 @@
             .catch(function (err) { S.events = S.events.filter(function (x) { return x.id !== a.id; }); totalsCache = null; setSaved(false); alertBox('No se pudo anular', esc(err.message)); })
             .then(function () { renderRecent(); updateStatus(); renderTab(currentTab); renderPlaces(); });
         };
+      });
+  }
+
+  // Cambia el sector de un registro, o de todos los de ese producto que estén en el mismo sector.
+  // No modifica el conteo: agrega un "traslado" al historial, así que las cantidades nunca cambian.
+  function moveEvent(target) {
+    if (!target || target.type !== 'conteo' || voidedSet()[target.id]) return;
+    var from = placeOf(target), v = voidedSet();
+    var dest = S.places.filter(function (p) { return p !== from; });
+    if (!dest.length) { alertBox('Falta un sector', 'Crea primero el otro sector en Ajustes → Sectores.'); return; }
+    var same = S.events.filter(function (e) {
+      return e.type === 'conteo' && !v[e.id] && placeOf(e) === from && (target.sku ? e.sku === target.sku : !e.sku && C.nfKey(e) === C.nfKey(target));
+    });
+    var total = same.reduce(function (a, e) { return a + e.cantidad; }, 0);
+    openModal('<h2>Cambiar de sector</h2><div class="item-card"><div class="item-name">' + esc(target.producto || target.nota || target.codigo) + '</div>' +
+      (target.variante ? '<div class="item-variant">' + esc(target.variante) + '</div>' : '') + '<div class="item-codes">' + (target.sku ? 'SKU' : 'Código') + ' <b>' + esc(target.sku || target.codigo) + '</b></div></div>' +
+      '<div class="place-badge">AHORA EN <b>' + esc(from) + '</b></div>' +
+      '<label>Mover a <select id="mvTo"><option value="">— elige sector —</option>' + dest.map(function (p) { return '<option>' + esc(p) + '</option>'; }).join('') + '</select></label><div id="mvErr" class="err"></div>' +
+      '<div class="actions"><button class="ghost" id="mvNo">Cancelar</button>' +
+      (same.length > 1 ? '<button id="mvAll">Todo lo de ' + esc(from) + ': ' + fmt(total) + ' u. en ' + same.length + ' registros</button>' : '') +
+      '<button class="primary" id="mvOne">Solo este registro: ' + fmt(target.cantidad) + ' u.</button></div>', function (card) {
+        card.setAttribute('tabindex', '-1'); card.focus(); // un Enter del lector no debe mover nada
+        $('mvNo').onclick = closeModal; $('mvTo').onchange = function () { $('mvErr').textContent = ''; };
+        function go(list) {
+          var to = $('mvTo').value;
+          if (!to) { $('mvErr').textContent = 'Elige el sector de destino.'; beep('error'); return; }
+          // Siempre posterior a los traslados ya hechos, aunque el reloj de otro equipo esté adelantado.
+          var now = new Date(), last = S.events.reduce(function (a, e) { return e.type === 'traslado' && e.ts > a ? e.ts : a; }, '');
+          var ts = now.toISOString(); if (ts <= last) ts = new Date(Date.parse(last) + 1).toISOString();
+          var out = list.map(function (e) {
+            return { id: uid(), type: 'traslado', mueve: e.id, mueveN: (e.producto || e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + '): ' + from + ' → ' + to,
+              desde: from, lugar: to, ts: ts, local: localStamp(now), codigo: e.codigo, sku: e.sku, barcode: e.barcode, producto: e.producto, variante: e.variante, cantidad: 0,
+              equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION };
+          });
+          var units = list.reduce(function (a, e) { return a + e.cantidad; }, 0);
+          putEvents(out).then(function () {
+            S.events = S.events.concat(out); sortEvents(); closeModal(); beep('save');
+            setSaved(true, 'Movido ' + localStamp(now).slice(11)); flash(fmt(units) + ' u. movidas a ' + to, true);
+            renderRecent(); updateStatus(); renderPlaces(); renderTab(currentTab);
+          }).catch(function (err) { setSaved(false); beep('error'); alertBox('No se pudo mover', esc(err.message)); });
+        }
+        $('mvOne').onclick = function () { go([target]); };
+        if ($('mvAll')) $('mvAll').onclick = function () { go(same); };
       });
   }
 
@@ -478,14 +522,17 @@
   function qtyDetail(e) {
     return (e.cajas ? ' · ' + fmt(e.cajas) + (e.cajas === 1 ? ' caja × ' : ' cajas × ') + fmt(e.sobresPorCaja) : '') + (e.operacion ? ' · ' + e.operacion : '');
   }
+  function rowActions(e) {
+    return '<span class="row-actions"><button class="ghost small" data-move="' + e.id + '">Mover</button><button class="ghost small" data-void="' + e.id + '">Anular</button></span>';
+  }
   function renderRecent() {
     var v = voidedSet();
     var mine = S.events.filter(function (e) { return e.type === 'conteo' && e.deviceId === S.deviceId; }).slice(-15).reverse();
     $('recentList').innerHTML = mine.map(function (e) {
       var dead = !!v[e.id];
       return '<li class="' + (dead ? 'voided' : '') + '"><div><b>+' + e.cantidad + '</b> ' + esc(e.producto || ('NO ENCONTRADO: ' + (e.nota || ''))) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(e.lugar) + ' · ' + esc(e.sku || e.codigo) + esc(qtyDetail(e)) + (dead ? ' · ANULADO' : '') + '</div></div>' +
-        (dead ? '' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</li>';
+        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(placeOf(e)) + ' · ' + esc(e.sku || e.codigo) + esc(qtyDetail(e)) + (dead ? ' · ANULADO' : '') + '</div></div>' +
+        (dead ? '' : rowActions(e)) + '</li>';
     }).join('') || '<li class="muted">Todavía no hay registros.</li>';
   }
 
@@ -493,22 +540,23 @@
   function renderLog() {
     var v = voidedSet(), pl = $('logPlace').value, f = C.fold($('logFilter').value.trim());
     var rows = S.events.map(function (e, i) { return { e: e, n: i + 1 }; }).filter(function (x) {
-      if (pl && x.e.lugar !== pl) return false;
+      if (pl && placeOf(x.e) !== pl) return false;
       if (f && C.fold([x.e.sku, x.e.codigo, x.e.producto, x.e.variante, x.e.nota].join(' ')).indexOf(f) < 0) return false;
       return true;
     }).reverse();
     $('logCount').textContent = rows.length + ' registros' + (rows.length > 500 ? ' (se muestran los últimos 500)' : '');
     $('logTable').querySelector('tbody').innerHTML = rows.slice(0, 500).map(function (x) {
       var e = x.e;
-      if (e.type === 'anulacion') return '<tr class="void-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">ANULA: ' + esc(e.anulaN) + '</td><td></td></tr>';
-      var dead = !!v[e.id];
-      return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.match) + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + '</div></td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td><td>' +
-        (dead ? 'anulado' : '<button class="ghost small" data-void="' + e.id + '">Anular</button>') + '</td></tr>';
+      if (e.type === 'anulacion') return '<tr class="void-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">ANULA: ' + esc(e.anulaN) + '</td></tr>';
+      if (e.type === 'traslado') return '<tr class="move-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">MOVIDO: ' + esc(e.mueveN) + '</td></tr>';
+      var dead = !!v[e.id], here = placeOf(e);
+      return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(here) + (here !== e.lugar ? '<div class="muted small">antes ' + esc(e.lugar) + '</div>' : '') + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
+        '<div class="muted small">' + esc(e.match) + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + (dead ? ' · ANULADO' : '') + '</div>' + (dead ? '' : rowActions(e)) + '</td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td></tr>';
     }).join('');
   }
 
   // ---------- Resumen ----------
+  var CODE_COLS = ['SKU en Bsale', 'Código leído', 'Producto', 'Variante', 'Unidades', 'Registros', 'Diferencia de código', 'Revisar', 'Sectores', 'Equipos'];
   function renderSummary() {
     if (!S.catalog) { $('sumCards').innerHTML = '<p class="muted">Carga la planilla para ver el resumen.</p>'; $('sumTable').innerHTML = ''; return; }
     var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
@@ -525,7 +573,15 @@
 
     var mode = $('sumMode').value, f = C.fold($('sumFilter').value.trim());
     var rows, cols;
-    if (mode === 'notfound') { rows = rep.noEncontrados; cols = [''].concat(['Código leído', 'Cantidad', 'Notas'], rep.lugares); }
+    $('codeDiffBox').classList.toggle('hidden', mode !== 'codes');
+    if (mode === 'codes') {
+      rows = C.codeDiffs(S.catalog.items, S.events); cols = CODE_COLS;
+      var dist = rows.filter(function (r) { return r._tipo === 'distinto'; }), skus = {};
+      dist.forEach(function (r) { skus[r['SKU en Bsale']] = true; });
+      var np = Object.keys(skus).length;
+      $('codeDiffInfo').textContent = np + (np === 1 ? ' producto' : ' productos') + ' con un código leído distinto al SKU de Bsale (' + dist.length + (dist.length === 1 ? ' código' : ' códigos') + '). Aparte, variantes sin sufijo o con ese código de barras ya en Bsale: ' + (rows.length - dist.length) + '.';
+      if (!$('codeAll').checked) rows = rows.filter(function (r) { return r._tipo === 'distinto'; });
+    } else if (mode === 'notfound') { rows = rep.noEncontrados; cols = [''].concat(['Código leído', 'Cantidad', 'Notas'], rep.lugares); }
     else {
       rows = mode === 'diff' && S.stock ? diff : mode === 'diff' ? counted : mode === 'counted' ? counted : mode === 'notcounted' ? rep.resumen.filter(function (r) { return r.Estado === 'NO CONTADO'; }) : rep.resumen;
       cols = ['SKU', 'Producto', 'Variante', 'Stock Bsale', 'Contado', 'Diferencia'].concat(rep.lugares);
@@ -557,10 +613,10 @@
           $('aYes').onclick = function () {
             var now = new Date(), out = [];
             group.forEach(function (e) {
-              var desc = (e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + ', ' + e.lugar + ')';
-              out.push({ id: uid(), type: 'anulacion', anula: e.id, anulaN: desc + ' → asignado a ' + it.sku, ts: now.toISOString(), local: localStamp(now), lugar: e.lugar,
+              var desc = (e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + ', ' + placeOf(e) + ')';
+              out.push({ id: uid(), type: 'anulacion', anula: e.id, anulaN: desc + ' → asignado a ' + it.sku, ts: now.toISOString(), local: localStamp(now), lugar: placeOf(e),
                 codigo: e.codigo, sku: '', cantidad: 0, equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
-              out.push({ id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: e.lugar, codigo: e.codigo || '', sku: it.sku, barcode: it.barcode,
+              out.push({ id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: placeOf(e), codigo: e.codigo || '', sku: it.sku, barcode: it.barcode,
                 producto: it.producto, variante: it.variante, cantidad: e.cantidad, match: e.codigo ? LEARN : 'asignado desde no encontrado',
                 nota: 'Asignado desde no encontrado, registro original ' + e.local + (e.nota ? ': ' + e.nota : ''), origen: e.id,
                 equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
@@ -575,6 +631,7 @@
   }
 
   function sheet(rows, cols) {
+    rows = rows.map(function (r) { var o = {}; cols.forEach(function (c) { o[c] = r[c]; }); return o; }); // solo las columnas pedidas
     var ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{}], { header: cols });
     ws['!cols'] = cols.map(function (c) { return { wch: Math.min(60, Math.max(8, c.length + 2, c === 'Producto' ? 45 : 0)) }; });
     return ws;
@@ -595,6 +652,9 @@
     var msgs = [];
     if ($('optAll').checked && zeroed.length) msgs.push('<b>' + fmt(zeroed.length) + ' SKU con stock en Bsale no fueron contados</b> y quedarán en <b>0</b> (suman ' + fmt(zeroed.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades). Revisa la hoja "No contados" del informe.');
     if (nf) msgs.push('Hay <b>' + nf + ' productos no encontrados en Bsale</b>. Se incluyen al final del archivo marcados como "NO ENCONTRADO EN BSALE" (con el código leído como SKU, si hay). Bsale probablemente los rechace: créalos en Bsale o asígnalos a un SKU desde Resumen → Códigos no encontrados.');
+    // Pasa si se cambian SKU en Bsale y se carga una plantilla nueva después de contar.
+    var out = Object.keys(T0).filter(function (k) { return !S.bySku[k]; });
+    if (out.length) msgs.push('<b class="bad-t">' + fmt(out.length) + ' SKU contados no están en la plantilla cargada</b> y NO irán en el archivo (suman ' + fmt(out.reduce(function (a, k) { return a + T0[k].total; }, 0)) + ' unidades): ' + esc(out.slice(0, 10).join(', ')) + (out.length > 10 ? '…' : '') + '. Carga la plantilla con la que se hizo el conteo.');
     if (!msgs.length) { next(); return; }
     openModal('<h2>Antes de descargar</h2><p>' + msgs.join('</p><p>') + '</p><div class="actions"><button class="ghost" id="tNo">Volver</button><button class="primary" id="tYes">Descargar igual</button></div>', function () {
       $('tNo').onclick = closeModal; $('tYes').onclick = function () { closeModal(); next(); };
@@ -622,6 +682,16 @@
     });
   }
 
+  // Lista para corregir los SKU en Bsale: código que tiene hoy y código que se leyó en el producto.
+  function exportCodes() {
+    var rows = C.codeDiffs(S.catalog.items, S.events);
+    if (!$('codeAll').checked) rows = rows.filter(function (r) { return r._tipo === 'distinto'; });
+    if (!rows.length) { alertBox('Nada que descargar', 'No hay productos contados con un código distinto al de Bsale.'); return; }
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet(rows, CODE_COLS), 'Códigos distintos');
+    XLSX.writeFile(wb, 'Codigos_distintos_' + stamp() + '.xlsx');
+  }
+
   function exportFinal() {
     if (!S.catalog) { alertBox('Faltan archivos', 'Carga los archivos de Bsale primero.'); return; }
     var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
@@ -630,7 +700,8 @@
     XLSX.utils.book_append_sheet(wb, sheet(rep.resumen, ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar', 'Contado', 'Diferencia', 'Estado'].concat(L)), 'Resumen por SKU');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
-    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Cajas', 'Sobres por caja', 'Operación', 'Coincidencia', 'Anula registro', 'Equipo', 'Nota', 'ID']), 'Registro');
+    XLSX.utils.book_append_sheet(wb, sheet(C.codeDiffs(S.catalog.items, S.events), CODE_COLS), 'Códigos distintos');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Sector original', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Cajas', 'Sobres por caja', 'Operación', 'Coincidencia', 'Anula registro', 'Mueve registro', 'Equipo', 'Nota', 'ID']), 'Registro');
     var devices = {}; S.events.forEach(function (e) { devices[e.equipo || e.deviceId] = true; });
     var info = [
       { 'Dato': 'Generado', 'Valor': localStamp(new Date()) },
@@ -802,7 +873,7 @@
           if (d.app !== 'gd-inventario' || !Array.isArray(d.events)) throw new Error('no es un respaldo de esta app');
           var before = S.events.length, have = {};
           S.events.forEach(function (e) { have[e.id] = true; });
-          var valid = d.events.filter(function (e) { return e && e.id && e.ts && (e.type === 'conteo' || e.type === 'anulacion'); });
+          var valid = d.events.filter(function (e) { return e && e.id && e.ts && (e.type === 'conteo' || e.type === 'anulacion' || e.type === 'traslado'); });
           var merged = C.mergeEvents(S.events, valid);
           var fresh = merged.filter(function (e) { return !have[e.id]; });
           putEvents(fresh).then(function () {
@@ -944,7 +1015,7 @@
       var b = e.target.closest('button'); if (!b) return;
       if (b.dataset.del != null) {
         var p = S.places[+b.dataset.del];
-        var n = S.events.filter(function (x) { return x.lugar === p; }).length;
+        var n = C.activeEvents(S.events).filter(function (x) { return x.lugar === p; }).length;
         openModal('<h2>¿Quitar "' + esc(p) + '"?</h2><p>' + (n ? 'Tiene ' + n + ' registros, que se conservan con ese nombre de lugar. Solo deja de aparecer en la lista.' : 'No tiene registros.') + '</p>' +
           '<div class="actions"><button class="ghost" id="dNo">Cancelar</button><button class="danger" id="dYes">Quitar</button></div>', function () {
             $('dNo').onclick = closeModal;
@@ -967,11 +1038,13 @@
     };
     document.body.addEventListener('click', function (e) {
       var a = e.target.closest('[data-assign]'); if (a) { assignNotFound(a.dataset.assign); return; }
+      var m = e.target.closest('[data-move]'); if (m) { moveEvent(S.events.filter(function (x) { return x.id === m.dataset.move; })[0]); return; }
       var b = e.target.closest('[data-void]'); if (!b) return;
       var ev = S.events.filter(function (x) { return x.id === b.dataset.void; })[0];
       voidEvent(ev);
     });
     $('logPlace').onchange = renderLog; $('logFilter').oninput = renderLog;
+    $('codeAll').onchange = renderSummary; $('btnCodes').onclick = exportCodes;
     $('sumMode').onchange = renderSummary; $('sumFilter').oninput = renderSummary;
     $('btnExport').onclick = exportFinal;
     $('fileTemplate').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };

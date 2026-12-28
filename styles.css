@@ -199,3 +199,8 @@ form.inline { display: flex; gap: 8px; }
 .seg button.on { background: var(--acc); color: var(--acc-ink); box-shadow: none; }
 .nf-tag { display: inline-block; margin-top: 6px; padding: 2px 8px; border: 1px solid var(--bad); color: var(--bad); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
 .li-actions { flex: none; }
+
+/* Cambio de sector */
+.row-actions { flex: none; display: flex; flex-direction: column; gap: 5px; }
+.move-row td { color: var(--acc); font-size: 13px; }
+#logTable .row-actions { flex-direction: row; margin-top: 6px; }

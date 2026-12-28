@@ -31,9 +31,11 @@ Después de abrirla una vez, funciona sin conexión.
    - **Modo rápido:** interruptor bajo el buscador. Cada lectura suma 1 sin preguntar.
    - **Cajas selladas:** al leer la caja, elige "Es una caja sellada", busca el sobre y escribe cuántos trae. Desde ahí la app pregunta cuántas cajas son y registra los sobres. La caja no se inventaría. La lista está en Ajustes → Cajas selladas.
    - **Vibración:** una corta es un registro guardado; una larga es que no se guardó o falta algo.
+   - **Mover:** cambia el sector de un registro, o de todo ese producto en el sector, desde Escanear o Registro. Las cantidades no cambian y el traslado queda en el historial.
 5. Cada registro guarda fecha y hora, sector, código leído, SKU, cantidad y equipo. Para corregir se **anula** (queda en el historial).
 6. **Juntar equipos:** cada equipo usa "Exportar mi conteo" y el equipo que arma la planilla final usa "Importar conteos de otros equipos". No se duplican registros.
 7. **Resumen:** "Descargar para Bsale" genera el archivo con las columnas de la plantilla (SKU, Variante, Cantidad, Serie), una línea por SKU con el total de todos los sectores y equipos. También hay una versión con el formato idéntico al .xls de Bsale y un informe completo.
+8. **Resumen → "Código leído distinto al de Bsale":** productos contados cuyo código no es el SKU que está en Bsale, para corregirlos allá. Se descarga en Excel. Carga primero el conteo en Bsale y cambia los SKU después.
 
 ## Archivos
 - `index.html`, `styles.css`, `app.js` (interfaz), `core.js` (búsqueda, totales y planillas)

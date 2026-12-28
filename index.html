@@ -62,7 +62,7 @@
       <input id="logFilter" placeholder="Filtrar por SKU, producto o código">
     </div>
     <p class="muted" id="logCount"></p>
-    <div class="table-wrap"><table id="logTable"><thead><tr><th>N°</th><th>Fecha y hora</th><th>Sector</th><th>Producto</th><th>SKU</th><th>Cant.</th><th></th></tr></thead><tbody></tbody></table></div>
+    <div class="table-wrap"><table id="logTable"><thead><tr><th>N°</th><th>Fecha y hora</th><th>Sector</th><th>Producto</th><th>SKU</th><th>Cant.</th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <!-- RESUMEN -->
@@ -73,10 +73,16 @@
         <option value="diff">Con diferencia</option>
         <option value="counted">Contados</option>
         <option value="notcounted">No contados</option>
+        <option value="codes">Código leído distinto al de Bsale</option>
         <option value="notfound">Códigos no encontrados</option>
         <option value="all">Todos</option>
       </select>
       <input id="sumFilter" placeholder="Filtrar">
+    </div>
+    <div id="codeDiffBox" class="box hidden">
+      <p class="muted" id="codeDiffInfo"></p>
+      <label class="check"><input type="checkbox" id="codeAll"> Mostrar también variantes y códigos de barras ya registrados</label>
+      <button id="btnCodes" class="primary">Descargar esta lista (Excel)</button>
     </div>
     <div class="table-wrap"><table id="sumTable"><thead></thead><tbody></tbody></table></div>
     <div class="box">

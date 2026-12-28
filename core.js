@@ -229,11 +229,62 @@
     return out;
   }
 
-  /* Eventos vigentes: los registros de conteo que no fueron anulados. */
+  /* Sector actual de los registros movidos: { id del registro: sector }. Un traslado no toca el registro
+     ni las cantidades; si hay varios para el mismo registro (también de otros equipos) manda el más reciente. */
+  function movedPlaces(events) {
+    var last = {}, out = {};
+    events.forEach(function (e) {
+      if (e.type !== 'traslado' || !e.mueve || !e.lugar) return;
+      var p = last[e.mueve];
+      if (!p || e.ts > p.ts || (e.ts === p.ts && e.id > p.id)) last[e.mueve] = e;
+    });
+    Object.keys(last).forEach(function (k) { out[k] = last[k].lugar; });
+    return out;
+  }
+
+  /* Eventos vigentes: los registros de conteo que no fueron anulados, con su sector actual. */
   function activeEvents(events) {
-    var voided = {};
+    var voided = {}, moved = movedPlaces(events);
     events.forEach(function (e) { if (e.type === 'anulacion' && e.anula) voided[e.anula] = true; });
-    return events.filter(function (e) { return e.type === 'conteo' && !voided[e.id]; });
+    return events.filter(function (e) { return e.type === 'conteo' && !voided[e.id]; }).map(function (e) {
+      return moved[e.id] && moved[e.id] !== e.lugar ? Object.assign({}, e, { lugar: moved[e.id] }) : e;
+    });
+  }
+
+  /* Productos contados cuyo código leído es distinto al SKU de Bsale. Una fila por SKU y código leído.
+     No considera cajas selladas (ese código es de la caja) ni trozos de código escritos a mano. */
+  var DIF = { distinto: 'Código distinto', variante: 'Mismo código, sin el sufijo de la variante', barras: 'Ya es el código de barras en Bsale' };
+  function codeDiffs(items, events) {
+    var bySku = {}, rows = {}, skusOf = {}, codesOf = {};
+    items.forEach(function (it) { bySku[it.sku] = it; });
+    activeEvents(events).forEach(function (e) {
+      var code = norm(e.codigo);
+      if (!e.sku || !code || code === e.sku || /^caja sellada/.test(e.match || '')) return;
+      if (code.length < 8 && e.sku.indexOf(code) >= 0) return;
+      var it = bySku[e.sku], bc = it ? it.barcode : e.barcode, k = e.sku + ' ' + code;
+      var r = rows[k];
+      if (!r) {
+        r = rows[k] = { sku: e.sku, codigo: code, producto: it ? it.producto : e.producto, variante: (it ? it.variante : e.variante) || '',
+          tipo: code === bc ? 'barras' : code === base(e.sku) ? 'variante' : 'distinto', unidades: 0, registros: 0, sectores: [], equipos: [], avisos: [] };
+        (skusOf[code] = skusOf[code] || []).push(e.sku); (codesOf[e.sku] = codesOf[e.sku] || []).push(code);
+      }
+      r.unidades += e.cantidad; r.registros++;
+      if (r.sectores.indexOf(e.lugar) < 0) r.sectores.push(e.lugar);
+      if (e.equipo && r.equipos.indexOf(e.equipo) < 0) r.equipos.push(e.equipo);
+    });
+    var order = { distinto: 0, variante: 1, barras: 2 };
+    return Object.keys(rows).map(function (k) {
+      var r = rows[k];
+      if (r.tipo === 'distinto') {
+        if (bySku[r.codigo]) r.avisos.push('Ese código ya es el SKU de otro producto');
+        if (skusOf[r.codigo].length > 1) r.avisos.push('El mismo código se usó en ' + skusOf[r.codigo].length + ' SKU');
+        if (codesOf[r.sku].length > 1) r.avisos.push('Este SKU se leyó con ' + codesOf[r.sku].length + ' códigos distintos');
+      }
+      return r;
+    }).sort(function (a, b) { return order[a.tipo] - order[b.tipo] || (a.producto < b.producto ? -1 : a.producto > b.producto ? 1 : 0); }).map(function (r) {
+      return { 'SKU en Bsale': r.sku, 'Código leído': r.codigo, 'Producto': r.producto, 'Variante': r.variante, 'Unidades': r.unidades, 'Registros': r.registros,
+        'Diferencia de código': DIF[r.tipo], 'Revisar': r.avisos.join('. '), 'Sectores': r.sectores.join(', '), 'Equipos': r.equipos.join(', '), _tipo: r.tipo };
+    });
   }
 
   function nfKey(e) { return e.codigo || ('(sin código) ' + (e.nota || '')); }
@@ -358,18 +409,20 @@
       placeNames.forEach(function (p) { row[p] = n.porLugar[p] || 0; });
       return row;
     });
+    var moved = movedPlaces(events);
     var registro = events.slice().sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; }).map(function (e, i) {
       return {
-        'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': e.lugar || '', 'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : 'Conteo',
-        'Código leído': e.codigo || '', 'SKU': e.sku || e.codigo || '', 'Producto': e.producto || (e.sku || e.type === 'anulacion' ? '' : 'NO ENCONTRADO: ' + (e.nota || '')), 'Variante': e.variante || '',
-        'Cantidad': e.type === 'anulacion' ? '' : e.cantidad, 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': e.match || '', 'Anula registro': e.anulaN || '',
+        'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': moved[e.id] || e.lugar || '', 'Sector original': e.type === 'traslado' ? e.desde || '' : moved[e.id] && moved[e.id] !== e.lugar ? e.lugar : '',
+        'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : e.type === 'traslado' ? 'TRASLADO' : 'Conteo',
+        'Código leído': e.codigo || '', 'SKU': e.sku || e.codigo || '', 'Producto': e.producto || (e.sku || e.type !== 'conteo' ? '' : 'NO ENCONTRADO: ' + (e.nota || '')), 'Variante': e.variante || '',
+        'Cantidad': e.type === 'conteo' ? e.cantidad : '', 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': e.match || '', 'Anula registro': e.anulaN || '', 'Mueve registro': e.mueveN || '',
         'Equipo': e.equipo || '', 'Nota': e.nota || '', 'ID': e.id
       };
     });
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };
   }
 
-  var api = { knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
+  var api = { movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
     lookup: lookup, searchText: searchText, activeEvents: activeEvents, totals: totals, mergeEvents: mergeEvents, buildReport: buildReport, fold: fold };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(this);

@@ -1,5 +1,5 @@
 /* Guarda la app en el equipo para que funcione sin conexión. */
-var CACHE = 'gd-inventario-v1.3.0';
+var CACHE = 'gd-inventario-v1.4.0';
 var FILES = ['./', 'index.html', 'styles.css', 'core.js', 'app.js', 'vendor/xlsx.full.min.js', 'vendor/zxing.min.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', function (e) {
   // cache: 'reload' pide los archivos al servidor, para no mezclar versiones.
