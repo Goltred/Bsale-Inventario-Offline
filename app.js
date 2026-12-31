@@ -781,7 +781,7 @@
     var open = a && openAlerts().some(function (x) { return x['Qué revisar'] === a['Qué revisar'] && x._ids.some(function (id) { return ids.indexOf(id) >= 0; }); });
     var help = a ? (open ? 'Si está bien, márcalo como solucionado. Si no, corrige el registro que tenga el problema.' : 'Con la corrección, este aviso ya no aparece.')
       : p['Qué hacer'] === 'ACTIVAR' ? 'Actívalo en Bsale. Esta línea se cierra al cargar una lista de productos nueva donde aparezca activo.' + (p._sug ? ' Antes, confirma que es el producto correcto.' : '')
-      : p['Qué hacer'] === 'CREAR' ? 'Créalo en Bsale con este mismo código y carga una lista de productos nueva. Si ya existe con otro código, usa Asignar.'
+      : p['Qué hacer'] === 'BUSCAR O CREAR' ? 'El código leído no está en Bsale, pero el producto puede existir con otro código, activo o inactivo. Búscalo por nombre antes de crearlo. Si existe y está activo, usa Asignar. Si no existe, créalo con este código y carga una lista nueva.'
       : p['Qué hacer'] === 'LISTA NUEVA' ? 'Ya está activo. Esta línea se cierra al cargar una lista de productos nueva.' : p.Sugerencia;
     openModal('<h2>' + esc(a ? a['Qué revisar'] : p['Qué hacer']) + '</h2><p><b>' + esc((a || p).Producto) + '</b>' + ((a || p).Variante ? ' — ' + esc((a || p).Variante) : '') + '</p><p class="muted">' + esc(help) + '</p><ul class="confirm-list">' +
       list.map(function (e) {

@@ -299,7 +299,7 @@
   /* Productos contados que no están en la plantilla cargada: qué hay que activar, crear o revisar en Bsale
      antes de descargar una plantilla nueva. "events" es la vista de resolveEvents. */
   function pendingInBsale(index, events, hasList) {
-    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ELEGIR VERSIÓN', 'REVISAR', 'ACTIVAR', 'CREAR', 'LISTA NUEVA'];
+    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ELEGIR VERSIÓN', 'REVISAR', 'ACTIVAR', 'BUSCAR O CREAR', 'LISTA NUEVA'];
     index.items.forEach(function (it) { bySku[it.sku] = it; });
     activeEvents(events).forEach(function (e) {
       var it = e.sku ? bySku[e.sku] : null;
@@ -335,7 +335,7 @@
       } else {
         var r = g.e.codigo ? lookup(index, g.e.codigo) : { kind: 'notfound', options: [] };
         var multi = r.kind === 'choose' && r.reason !== 'parcial' && r.options.length > 1;
-        que = multi ? 'ELEGIR VERSIÓN' : 'CREAR'; estado = multi ? 'El código tiene varias versiones' : 'No existe ese código';
+        que = multi ? 'ELEGIR VERSIÓN' : 'BUSCAR O CREAR'; estado = multi ? 'El código tiene varias versiones' : 'El código no está en Bsale';
         var opts = r.options.length ? r.options : g.notas.length ? searchText(index, g.notas[g.notas.length - 1], 4) : [];
         if (opts.length) sug = (multi ? '' : 'Antes de crear, revisa si es: ') + names(opts);
       }
