@@ -152,9 +152,9 @@
     return (index.byBase[s] || []).every(function (it) { return it === exact[0]; }) ? exact[0] : null;
   }
 
-  /* Vista de los registros con el catálogo cargado ahora. Los que quedaron sin producto (o cuyo SKU ya no existe
-     en Bsale) se reconocen si su código leído calza exacto con un solo producto. Es solo una vista: los registros
-     guardados no se modifican, y al cambiar el catálogo se vuelve a calcular. */
+  /* Vista de los registros con sugerencias. A los que quedaron sin producto (o cuyo SKU ya no existe en Bsale)
+     les agrega "sugerido" si su código leído calza exacto con un solo producto. No cambia SKU, nombre ni cantidad:
+     la app solo lo marca, y una persona lo confirma o lo asigna a otro producto. */
   function resolveEvents(events, index, learned) {
     var has = {};
     index.items.forEach(function (it) { has[it.sku] = true; });
@@ -162,7 +162,7 @@
       if (e.type !== 'conteo' || !e.codigo || (e.sku && has[e.sku]) || /^caja sellada/.test(e.match || '')) return e;
       var code = norm(e.codigo), it = learned && learned[code] ? null : exactItem(index, code);
       if (!it) return e;
-      return Object.assign({}, e, { sku: it.sku, barcode: it.barcode, producto: it.producto, variante: it.variante, reconocido: true, skuOriginal: e.sku || '' });
+      return Object.assign({}, e, { sugerido: it });
     });
   }
 
@@ -293,7 +293,7 @@
   /* Productos contados que no están en la plantilla cargada: qué hay que activar, crear o revisar en Bsale
      antes de descargar una plantilla nueva. "events" es la vista de resolveEvents. */
   function pendingInBsale(index, events, hasList) {
-    var bySku = {}, groups = {}, order = ['ACTIVAR', 'CREAR', 'ELEGIR VERSIÓN', 'REVISAR', 'PLANTILLA NUEVA'];
+    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ACTIVAR', 'CREAR', 'ELEGIR VERSIÓN', 'REVISAR', 'PLANTILLA NUEVA'];
     index.items.forEach(function (it) { bySku[it.sku] = it; });
     activeEvents(events).forEach(function (e) {
       var it = e.sku ? bySku[e.sku] : null;
@@ -302,13 +302,20 @@
       var g = groups[k] = groups[k] || { it: it, e: e, unidades: 0, codigos: [], notas: [], sectores: [], equipos: [], key: k };
       function add(list, v) { if (v && list.indexOf(v) < 0) list.push(v); }
       g.unidades += e.cantidad; add(g.codigos, e.codigo); add(g.sectores, e.lugar); add(g.equipos, e.equipo);
-      if (!e.sku || e.reconocido) add(g.notas, e.nota);
+      if (!e.sku) add(g.notas, e.nota);
+      if (!g.sug && e.sugerido) g.sug = e.sugerido;
     });
     function names(list) {
       return list.slice(0, 3).map(function (x) { return x.producto + (x.variante ? ' ' + x.variante : '') + ' (SKU ' + skuOut(x) + (x.soloLista ? ', ' + listState(x).toLowerCase() : '') + ')'; }).join(' | ') + (list.length > 3 ? ' | y otros' : '');
     }
     return Object.keys(groups).map(function (k) {
       var g = groups[k], it = g.it, que, estado, sug = '';
+      if (!it && g.sug) { // calza por código, falta que alguien lo confirme
+        it = g.sug; estado = listState(it);
+        que = !it.soloLista ? 'CONFIRMAR' : estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'PLANTILLA NUEVA' : 'REVISAR';
+        if (!it.soloLista) estado = 'En la plantilla';
+        sug = 'El código calza con este producto. Falta confirmarlo' + (g.e.sku ? ' (se registró con el SKU ' + g.e.sku + ', que ya no existe)' : '');
+      } else
       if (it) {
         estado = it.cambio || listState(it);
         que = estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'PLANTILLA NUEVA' : 'REVISAR';
@@ -331,8 +338,35 @@
         if (opts.length) sug = (multi ? '' : 'Antes de crear, revisa si es: ') + names(opts);
       }
       return { 'Qué hacer': que, 'SKU en Bsale': it ? skuOut(it) : g.e.sku || '', 'Código leído': g.codigos.join(', '), 'Producto': it ? it.producto : g.e.sku ? g.e.producto : g.notas.join(' | '),
-        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _fuera: !it || !!it.soloLista };
+        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _fuera: !it || !!it.soloLista, _sug: g.sug ? g.sug.sku : '' };
     }).sort(function (a, b) { return order.indexOf(a['Qué hacer']) - order.indexOf(b['Qué hacer']) || (a.Producto < b.Producto ? -1 : a.Producto > b.Producto ? 1 : 0); });
+  }
+
+  /* Posibles problemas de conteo. Solo avisa: no cambia ni excluye ningún registro. */
+  function countAlerts(events) {
+    var act = activeEvents(events), out = [], last = {}, chains = [], cross = {};
+    function id(e) { return e.sku || nfKey(e); }
+    function row(que, list) {
+      var e = list[0], eq = [];
+      list.forEach(function (x) { if (eq.indexOf(x.equipo) < 0) eq.push(x.equipo); });
+      out.push({ 'Qué revisar': que, 'Producto': e.producto || 'NO ENCONTRADO: ' + e.nota, 'Variante': e.variante || '', 'SKU': id(e), 'Sector': e.lugar, 'Cantidades': list.map(function (x) { return x.cantidad; }).join(' + '),
+        'Unidades': list.reduce(function (n, x) { return n + x.cantidad; }, 0), 'Equipos': eq.join(', '), 'Desde': e.local, 'Hasta': list[list.length - 1].local, _ver: e.sku || e.codigo || e.nota });
+    }
+    act.slice().sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; }).forEach(function (e) {
+      if (e.cantidad >= 500) row('Cantidad muy alta', [e]);
+      var p = last[e.deviceId], fast = /rápido/.test(e.match || ''), dt = p ? (Date.parse(e.ts) - Date.parse(p.e.ts)) / 1000 : 0;
+      var rep = p && id(p.e) === id(e) && p.e.lugar === e.lugar && p.fast === fast && p.e.cantidad === e.cantidad && dt < (fast ? 2.2 : e.cantidad === 1 ? 5 : 60); // de a uno es normal repetir
+      if (rep) { if (!p.chain) { p.chain = { fast: fast, list: [p.e] }; chains.push(p.chain); } p.chain.list.push(e); }
+      last[e.deviceId] = { e: e, fast: fast, chain: rep ? p.chain : null };
+      var k = id(e) + '|' + e.lugar, c = cross[k] = cross[k] || {};
+      (c[e.deviceId] = c[e.deviceId] || []).push(e);
+    });
+    chains.forEach(function (c) { row(c.fast ? 'Lecturas rápidas muy seguidas' : 'Misma cantidad repetida en menos de 1 minuto', c.list); });
+    Object.keys(cross).forEach(function (k) {
+      var sums = Object.keys(cross[k]).map(function (d) { return cross[k][d].reduce(function (n, x) { return n + x.cantidad; }, 0); });
+      if (sums.length > 1 && sums[0] > 1 && sums.every(function (n) { return n === sums[0]; })) row('Dos equipos contaron lo mismo en el mismo sector', [].concat.apply([], Object.keys(cross[k]).map(function (d) { return cross[k][d]; })));
+    });
+    return out;
   }
 
   /* Filas para el archivo de carga de Toma de inventario de Bsale, en el orden de la plantilla. */
@@ -548,14 +582,14 @@
         'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': moved[e.id] || e.lugar || '', 'Sector original': e.type === 'traslado' ? e.desde || '' : moved[e.id] && moved[e.id] !== e.lugar ? e.lugar : '',
         'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : e.type === 'traslado' ? 'TRASLADO' : 'Conteo',
         'Código leído': e.codigo || '', 'SKU': e.sku || e.codigo || '', 'Producto': e.producto || (e.sku || e.type !== 'conteo' ? '' : 'NO ENCONTRADO: ' + (e.nota || '')), 'Variante': e.variante || '',
-        'Cantidad': e.type === 'conteo' ? e.cantidad : '', 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': (e.match || '') + (e.reconocido ? ' · reconocido después por el código' + (e.skuOriginal ? ' (SKU anterior ' + e.skuOriginal + ')' : '') : ''), 'Anula registro': e.anulaN || '', 'Mueve registro': e.mueveN || '',
+        'Cantidad': e.type === 'conteo' ? e.cantidad : '', 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': (e.match || '') + (e.sugerido ? ' · calza con el SKU ' + skuOut(e.sugerido) + ', sin confirmar' : ''), 'Anula registro': e.anulaN || '', 'Mueve registro': e.mueveN || '',
         'Equipo': e.equipo || '', 'Nota': e.nota || '', 'ID': e.id
       };
     });
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };
   }
 
-  var api = { isProductReport: isProductReport, parseProductRows: parseProductRows, resolveEvents: resolveEvents, pendingInBsale: pendingInBsale, listState: listState, movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
+  var api = { countAlerts: countAlerts, skuOut: skuOut, isProductReport: isProductReport, parseProductRows: parseProductRows, resolveEvents: resolveEvents, pendingInBsale: pendingInBsale, listState: listState, movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
     lookup: lookup, searchText: searchText, activeEvents: activeEvents, totals: totals, mergeEvents: mergeEvents, buildReport: buildReport, fold: fold };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(this);

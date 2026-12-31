@@ -38,7 +38,8 @@ Después de abrirla una vez, funciona sin conexión.
 8. **Resumen → "Código leído distinto al de Bsale":** productos contados cuyo código no es el SKU que está en Bsale, para corregirlos allá. Se descarga en Excel. Carga primero el conteo en Bsale y cambia los SKU después.
 9. **Lista completa de productos:** en Ajustes, carga el informe de productos de Bsale (activos e inactivos). La plantilla de inventario solo trae los activos con control de stock.
    - Al escanear un producto inactivo, la app lo reconoce y lo marca.
-   - Los registros "no encontrados" cuyo código calza con un producto se reconocen solos. Los registros guardados no se modifican.
+   - Los registros "no encontrados" cuyo código calza con un producto se marcan, y una persona los confirma. La app no corrige nada sola.
+   - **Resumen → "Posibles problemas de conteo"** avisa lecturas muy seguidas, cantidades repetidas, cantidades muy altas y sectores contados por dos equipos con el mismo total.
    - **Resumen → "Por activar o crear en Bsale"** es la lista de trabajo. Después de activar o crear los productos, descarga otra vez la plantilla, cárgala y genera el archivo final.
 
 ## Archivos

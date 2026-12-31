@@ -204,3 +204,5 @@ form.inline { display: flex; gap: 8px; }
 .row-actions { flex: none; display: flex; flex-direction: column; gap: 5px; }
 .move-row td { color: var(--acc); font-size: 13px; }
 #logTable .row-actions { flex-direction: row; margin-top: 6px; }
+.confirm-list { list-style: none; padding: 0; margin: 10px 0; max-height: 50vh; overflow-y: auto; }
+.confirm-list li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }

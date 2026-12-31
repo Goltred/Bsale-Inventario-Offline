@@ -74,6 +74,7 @@
         <option value="counted">Contados</option>
         <option value="notcounted">No contados</option>
         <option value="pending">Por activar o crear en Bsale</option>
+        <option value="alerts">Posibles problemas de conteo</option>
         <option value="codes">Código leído distinto al de Bsale</option>
         <option value="notfound">Códigos no encontrados</option>
         <option value="all">Todos</option>
@@ -81,10 +82,14 @@
       <input id="sumFilter" placeholder="Filtrar">
     </div>
     <div id="pendBox" class="box hidden">
-      <p class="muted">Productos contados que no están en la plantilla. Actívalos o créalos en Bsale con el mismo código, descarga otra vez la plantilla de Toma de inventario y cárgala en Ajustes: los registros se reconocen solos.</p>
+      <p class="muted">Productos contados que no están en la plantilla. Actívalos o créalos en Bsale con el mismo código, descarga otra vez la plantilla de Toma de inventario y cárgala en Ajustes. La app marca los que calzan por código y tú los confirmas: nada cambia solo.</p>
       <p id="pendWarn" class="bad-t hidden">Carga la lista completa de productos en Ajustes para saber cuáles ya existen inactivos.</p>
       <p id="pendInfo"></p>
-      <button id="btnPending" class="primary">Descargar esta lista (Excel)</button>
+      <div class="btn-row"><button id="btnConfirmAll" class="hidden"></button><button id="btnPending" class="primary">Descargar esta lista (Excel)</button></div>
+    </div>
+    <div id="alertBoxSum" class="box hidden">
+      <p class="muted">Son avisos para revisar en persona; muchos pueden estar bien. La app no cambia ninguna cantidad. Para corregir, abre "Ver" y anula el registro que sobre.</p>
+      <button id="btnAlerts" class="primary">Descargar esta lista (Excel)</button>
     </div>
     <div id="codeDiffBox" class="box hidden">
       <p class="muted" id="codeDiffInfo"></p>
