@@ -70,25 +70,38 @@
     <div class="cards" id="sumCards"></div>
     <div class="filters">
       <select id="sumMode">
+        <option value="review">Por resolver (todo)</option>
+        <option value="alerts">Solo problemas de conteo</option>
+        <option value="pending">Solo productos por activar o crear</option>
+        <option value="done">Ya resueltos y corregidos</option>
         <option value="diff">Con diferencia</option>
         <option value="counted">Contados</option>
         <option value="notcounted">No contados</option>
-        <option value="pending">Por activar o crear en Bsale</option>
-        <option value="alerts">Posibles problemas de conteo</option>
         <option value="codes">Código leído distinto al de Bsale</option>
         <option value="notfound">Códigos no encontrados</option>
         <option value="all">Todos</option>
       </select>
       <input id="sumFilter" placeholder="Filtrar">
     </div>
+    <div id="reviewBox" class="box hidden">
+      <h3 id="reviewLeft"></h3>
+      <p id="reviewInfo" class="muted"></p>
+      <p id="reviewWarn" class="bad-t hidden">Carga la lista completa de productos en Ajustes para saber cuáles hay que activar.</p>
+      <p class="muted">Los problemas de conteo se corrigen o se marcan como solucionados aquí. Los productos por activar o crear se cierran al cargar una lista de productos nueva.</p>
+      <div class="btn-row"><button id="btnConfirmAll2" class="hidden"></button><button id="btnReview">Descargar esta lista (Excel)</button></div>
+    </div>
+    <div id="doneBox" class="box hidden">
+      <p id="doneInfo" class="muted"></p>
+      <button id="btnReset" class="danger">Volver al conteo original</button>
+    </div>
     <div id="pendBox" class="box hidden">
-      <p class="muted">Productos contados que no están en la plantilla. Actívalos o créalos en Bsale con el mismo código, descarga otra vez la plantilla de Toma de inventario y cárgala en Ajustes. La app marca los que calzan por código y tú los confirmas: nada cambia solo.</p>
+      <p class="muted">Productos contados que no están activos en Bsale o no existen. Actívalos o créalos con el mismo código, descarga otra vez la lista de productos y cárgala en Ajustes. La app marca los que calzan por código y tú los confirmas: nada cambia solo.</p>
       <p id="pendWarn" class="bad-t hidden">Carga la lista completa de productos en Ajustes para saber cuáles ya existen inactivos.</p>
       <p id="pendInfo"></p>
       <div class="btn-row"><button id="btnConfirmAll" class="hidden"></button><button id="btnPending" class="primary">Descargar esta lista (Excel)</button></div>
     </div>
     <div id="alertBoxSum" class="box hidden">
-      <p class="muted">Son avisos para revisar en persona; muchos pueden estar bien. La app no cambia ninguna cantidad. Para corregir, abre "Ver" y anula el registro que sobre.</p>
+      <p class="muted">Son avisos para revisar en persona; muchos pueden estar bien. La app no cambia ninguna cantidad. Abre "Revisar" para corregir un registro o marcar el aviso como solucionado.</p>
       <button id="btnAlerts" class="primary">Descargar esta lista (Excel)</button>
     </div>
     <div id="codeDiffBox" class="box hidden">
@@ -99,11 +112,11 @@
     <div class="table-wrap"><table id="sumTable"><thead></thead><tbody></tbody></table></div>
     <div class="box">
       <h3>Archivo para subir a Bsale</h3>
-      <p class="muted">Mismas columnas y orden que la plantilla de Toma de inventario (SKU, Variante, Cantidad, Serie). Una línea por SKU con el total de todos los sectores y equipos importados.</p>
-      <label class="check"><input type="checkbox" id="optAll" checked> Incluir todos los SKU de la plantilla (los no contados van con cantidad 0)</label>
+      <p class="muted">Solo productos activos con control de stock, en el formato de la Toma de inventario de Bsale (SKU, Variante, Cantidad, Serie). Una línea por SKU con el total de todos los sectores y equipos, ya con las correcciones.</p>
+      <label class="check"><input type="checkbox" id="optAll" checked> Incluir todos los productos activos (los no contados van con cantidad 0)</label>
       <div class="btn-row">
-        <button id="btnTomaXlsx" class="primary">Descargar para Bsale (.xlsx)</button>
-        <button id="btnTomaXls">Formato idéntico a la plantilla (.xls)</button>
+        <button id="btnTomaXls" class="primary">Descargar para Bsale (.xls)</button>
+        <button id="btnTomaXlsx">Versión .xlsx</button>
       </div>
     </div>
     <div class="box">
@@ -116,12 +129,15 @@
   <!-- AJUSTES -->
   <section id="tab-setup" class="tab">
     <div class="box">
-      <h3>1. Plantilla de Bsale</h3>
-      <p class="muted">Carga la plantilla de <b>Toma de inventario</b> de Bsale (Inventario.xls). Trae todos los SKU y nombres, y define el formato del archivo final. Queda guardada solo en este equipo.</p>
-      <label class="file-btn primary-file">Cargar plantilla de Toma de inventario <input type="file" id="fileTemplate" accept=".xls,.xlsx,.csv,.html"></label>
-      <p class="muted">Carga también la <b>lista completa de productos</b> (informe de productos de Bsale, con activos e inactivos). Así la app reconoce productos inactivos y te dice cuáles activar o crear.</p>
-      <label class="file-btn">Cargar lista completa de productos <input type="file" id="fileProducts" accept=".xls,.xlsx,.csv"></label>
+      <h3>1. Productos de Bsale</h3>
+      <p class="muted">Carga la <b>lista completa de productos</b> (informe de productos de Bsale, con activos e inactivos). Es el único archivo necesario: de ahí salen los productos activos para el archivo final y los que hay que activar. Queda guardada solo en este equipo.</p>
+      <label class="file-btn primary-file">Cargar lista completa de productos <input type="file" id="fileProducts" accept=".xls,.xlsx,.csv"></label>
       <button id="btnProductsClear" class="ghost small hidden">Quitar lista de productos</button>
+      <details class="opt-box">
+        <summary>Opcional: plantilla de Toma de inventario</summary>
+        <p class="muted">Ya no es necesaria. Si la cargas después de la lista, el archivo final usa sus productos.</p>
+        <label class="file-btn">Cargar plantilla <input type="file" id="fileTemplate" accept=".xls,.xlsx,.csv,.html"></label>
+      </details>
       <details class="opt-box">
         <summary>Opcional: planilla de Stock actual</summary>
         <p class="muted">Sirve para reconocer productos cuyo código de barras es distinto al SKU (por ejemplo SKU 1488) y para comparar contra el stock de Bsale. Expórtala sin el filtro "Con stock".</p>

@@ -17,7 +17,8 @@ Los datos se cargan en cada equipo y se guardan solo en el navegador de ese equi
 Después de abrirla una vez, funciona sin conexión.
 
 ## Uso
-1. **Ajustes → Plantilla de Bsale:** carga la plantilla de *Toma de inventario* (Inventario.xls). Es lo único obligatorio: trae todos los SKU y nombres.
+1. **Ajustes → Productos de Bsale:** carga la lista completa de productos (informe de productos de Bsale, con activos e inactivos). Es el único archivo necesario.
+   - Opcional: la plantilla de *Toma de inventario*. Si se carga después de la lista, el archivo final usa sus productos.
    - Opcional: la planilla *Stock actual* (sin el filtro "Con stock") para reconocer códigos de barras distintos al SKU y comparar contra el stock de Bsale.
 2. Escribe el identificador del equipo (ej. "Celular 1").
 3. **Sectores:** créalos en un equipo, usa "Exportar sectores" y cárgalos en los demás con "Importar sectores".
@@ -34,13 +35,13 @@ Después de abrirla una vez, funciona sin conexión.
    - **Mover:** cambia el sector de un registro, o de todo ese producto en el sector, desde Escanear o Registro. Las cantidades no cambian y el traslado queda en el historial.
 5. Cada registro guarda fecha y hora, sector, código leído, SKU, cantidad y equipo. Para corregir se **anula** (queda en el historial).
 6. **Juntar equipos:** cada equipo usa "Exportar mi conteo" y el equipo que arma la planilla final usa "Importar conteos de otros equipos". No se duplican registros.
-7. **Resumen:** "Descargar para Bsale" genera el archivo con las columnas de la plantilla (SKU, Variante, Cantidad, Serie), una línea por SKU con el total de todos los sectores y equipos. También hay una versión con el formato idéntico al .xls de Bsale y un informe completo.
+7. **Resumen → Por resolver:** todo lo pendiente en una sola lista. La meta es llegar a 0.
+   - **Problemas de conteo** (lecturas muy seguidas, cantidades repetidas o muy altas, dos equipos con el mismo total): se revisan, se corrige el registro o se marcan como solucionados.
+   - **Productos por activar, crear o confirmar:** se cierran al cargar una lista de productos nueva.
+   - Las correcciones se guardan aparte de los registros. En "Ya resueltos y corregidos" se deshacen una a una, o todas con "Volver al conteo original".
+   - "Descargar para Bsale" genera el archivo de carga (SKU, Variante, Cantidad, Serie) solo con productos activos con control de stock, y antes avisa cuánto queda fuera.
 8. **Resumen → "Código leído distinto al de Bsale":** productos contados cuyo código no es el SKU que está en Bsale, para corregirlos allá. Se descarga en Excel. Carga primero el conteo en Bsale y cambia los SKU después.
-9. **Lista completa de productos:** en Ajustes, carga el informe de productos de Bsale (activos e inactivos). La plantilla de inventario solo trae los activos con control de stock.
-   - Al escanear un producto inactivo, la app lo reconoce y lo marca.
-   - Los registros "no encontrados" cuyo código calza con un producto se marcan, y una persona los confirma. La app no corrige nada sola.
-   - **Resumen → "Posibles problemas de conteo"** avisa lecturas muy seguidas, cantidades repetidas, cantidades muy altas y sectores contados por dos equipos con el mismo total.
-   - **Resumen → "Por activar o crear en Bsale"** es la lista de trabajo. Después de activar o crear los productos, descarga otra vez la plantilla, cárgala y genera el archivo final.
+9. La app no corrige nada sola. Los "no encontrados" cuyo código calza con un producto se marcan, y una persona los confirma.
 
 ## Archivos
 - `index.html`, `styles.css`, `app.js` (interfaz), `core.js` (búsqueda, totales y planillas)

@@ -255,10 +255,8 @@
     if (template) {
       template.rows.forEach(function (t, i) {
         var st = bySku[t.sku], li = inList[t.sku], d = st || li;
-        // Si la lista de productos es más nueva que la plantilla, avisa lo que cambió desde entonces.
-        var cambio = !products || !products.newer ? '' : !li ? 'El SKU ya no existe' : listState(li) === 'Activo' ? '' : listState(li);
         items.push({
-          sku: t.sku, skuBsale: t.skuBsale || (li ? li.skuBsale : t.sku), cambio: cambio, barcode: d ? d.barcode : t.sku,
+          sku: t.sku, skuBsale: t.skuBsale || (li ? li.skuBsale : t.sku), barcode: d ? d.barcode : t.sku,
           producto: d ? d.producto : t.nombre, variante: d ? d.variante : '',
           nombreBsale: t.nombre, marca: d ? d.marca : '', tipo: d ? d.tipo : '',
           stock: st ? st.stock : (stock ? 0 : null), porDespachar: st ? st.porDespachar : (stock ? 0 : null), enStock: !!st, orden: i
@@ -266,9 +264,9 @@
         if (st) st._used = true;
       });
       (stock ? stock.items : []).forEach(function (st) {
-        if (!st._used) {
-          warnings.push('El SKU ' + st.sku + ' (' + st.producto + ') está en la planilla de stock pero NO en la plantilla de toma de inventario.');
-          items.push(Object.assign({}, st, { nombreBsale: st.producto + (st.variante ? ' ' + st.variante : ''), enStock: true, orden: 1e9, fueraPlantilla: true }));
+        if (!st._used && !inList[st.sku]) {
+          warnings.push('El SKU ' + st.sku + ' (' + st.producto + ') está en la planilla de stock pero no en los productos de la toma de inventario.');
+          items.push(Object.assign({}, st, { nombreBsale: st.producto + (st.variante ? ' ' + st.variante : ''), enStock: true, orden: 1e9, fueraPlantilla: true, soloLista: true, activo: true, control: true }));
         }
         delete st._used;
       });
@@ -284,6 +282,14 @@
     return { items: items, warnings: warnings };
   }
 
+  /* Productos que Bsale incluye en la toma de inventario, sacados de la lista completa: activos y con control de stock.
+     Tiene la misma forma que parseTemplateRows. */
+  function templateFromProducts(items) {
+    return items.filter(function (p) { return p.activo && p.control && !p.pack; }).map(function (p) {
+      return { sku: p.sku, skuBsale: p.skuBsale, nombre: p.producto + (p.variante ? ' ' + p.variante : '') };
+    });
+  }
+
   // Situación en Bsale de un producto que está en la lista completa pero no en la plantilla.
   function listState(it) {
     if (it.pack || !it.control) return it.pack ? 'Pack o promoción, sin stock propio' : 'Sin control de stock';
@@ -293,15 +299,15 @@
   /* Productos contados que no están en la plantilla cargada: qué hay que activar, crear o revisar en Bsale
      antes de descargar una plantilla nueva. "events" es la vista de resolveEvents. */
   function pendingInBsale(index, events, hasList) {
-    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ACTIVAR', 'CREAR', 'ELEGIR VERSIÓN', 'REVISAR', 'PLANTILLA NUEVA'];
+    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ELEGIR VERSIÓN', 'REVISAR', 'ACTIVAR', 'CREAR', 'LISTA NUEVA'];
     index.items.forEach(function (it) { bySku[it.sku] = it; });
     activeEvents(events).forEach(function (e) {
       var it = e.sku ? bySku[e.sku] : null;
-      if (it && !it.soloLista && !it.cambio) return;
+      if (it && !it.soloLista) return;
       var k = e.sku ? 'sku:' + e.sku : 'nf:' + nfKey(e);
-      var g = groups[k] = groups[k] || { it: it, e: e, unidades: 0, codigos: [], notas: [], sectores: [], equipos: [], key: k };
+      var g = groups[k] = groups[k] || { it: it, e: e, unidades: 0, codigos: [], notas: [], sectores: [], equipos: [], ids: [] };
       function add(list, v) { if (v && list.indexOf(v) < 0) list.push(v); }
-      g.unidades += e.cantidad; add(g.codigos, e.codigo); add(g.sectores, e.lugar); add(g.equipos, e.equipo);
+      g.unidades += e.cantidad; g.ids.push(e.id); add(g.codigos, e.codigo); add(g.sectores, e.lugar); add(g.equipos, e.equipo);
       if (!e.sku) add(g.notas, e.nota);
       if (!g.sug && e.sugerido) g.sug = e.sugerido;
     });
@@ -310,24 +316,20 @@
     }
     return Object.keys(groups).map(function (k) {
       var g = groups[k], it = g.it, que, estado, sug = '';
+      if (!it && !g.sug && !g.e.sku && g.e.codigo) { var known = lookup(index, g.e.codigo); if (known.kind === 'exact') g.sug = known.item; }
       if (!it && g.sug) { // calza por código, falta que alguien lo confirme
         it = g.sug; estado = listState(it);
-        que = !it.soloLista ? 'CONFIRMAR' : estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'PLANTILLA NUEVA' : 'REVISAR';
-        if (!it.soloLista) estado = 'En la plantilla';
+        que = !it.soloLista ? 'CONFIRMAR' : estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'LISTA NUEVA' : 'REVISAR';
+        if (!it.soloLista) estado = 'Activo';
         sug = 'El código calza con este producto. Falta confirmarlo' + (g.e.sku ? ' (se registró con el SKU ' + g.e.sku + ', que ya no existe)' : '');
       } else
       if (it) {
-        estado = it.cambio || listState(it);
-        que = estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'PLANTILLA NUEVA' : 'REVISAR';
+        estado = listState(it);
+        que = estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'LISTA NUEVA' : 'REVISAR';
         if (que === 'REVISAR') sug = 'La toma de inventario no incluye productos sin control de stock';
-        if (it.cambio) sug = 'Está en la plantilla cargada, pero cambió en Bsale después';
-        if (estado === 'El SKU ya no existe') {
-          var otros = searchText(index, it.producto + ' ' + it.variante, 5).filter(function (x) { return x !== it; });
-          if (otros.length) sug += '. Podría ser: ' + names(otros);
-        }
-        if (que === 'PLANTILLA NUEVA') sug = 'Ya está activo: aparecerá al descargar otra vez la plantilla';
+        if (que === 'LISTA NUEVA') sug = 'Ya está activo: carga una lista de productos nueva';
       } else if (g.e.sku) {
-        que = 'REVISAR'; estado = hasList ? 'El SKU ya no existe' : 'No está en la plantilla';
+        que = 'REVISAR'; estado = hasList ? 'El SKU ya no existe' : 'No está en el archivo de Bsale';
         var same = searchText(index, g.e.producto + ' ' + (g.e.variante || ''), 4);
         if (same.length) sug = 'Podría ser: ' + names(same);
       } else {
@@ -338,8 +340,17 @@
         if (opts.length) sug = (multi ? '' : 'Antes de crear, revisa si es: ') + names(opts);
       }
       return { 'Qué hacer': que, 'SKU en Bsale': it ? skuOut(it) : g.e.sku || '', 'Código leído': g.codigos.join(', '), 'Producto': it ? it.producto : g.e.sku ? g.e.producto : g.notas.join(' | '),
-        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _fuera: !it || !!it.soloLista, _sug: g.sug ? g.sug.sku : '' };
+        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _ids: g.ids, _sug: g.sug ? g.sug.sku : '' };
     }).sort(function (a, b) { return order.indexOf(a['Qué hacer']) - order.indexOf(b['Qué hacer']) || (a.Producto < b.Producto ? -1 : a.Producto > b.Producto ? 1 : 0); });
+  }
+
+  // Un aviso está solucionado si alguien marcó uno del mismo tipo que incluía todos sus registros.
+  // Si después aparece un registro nuevo en el grupo, el aviso se abre otra vez.
+  function isSolved(row, solved) {
+    return Object.keys(solved || {}).some(function (k) {
+      var x = solved[k];
+      return !x.deshecho && x.que === row['Qué revisar'] && row._ids.every(function (id) { return x.ids.indexOf(id) >= 0; });
+    });
   }
 
   /* Posibles problemas de conteo. Solo avisa: no cambia ni excluye ningún registro. */
@@ -350,7 +361,7 @@
       var e = list[0], eq = [];
       list.forEach(function (x) { if (eq.indexOf(x.equipo) < 0) eq.push(x.equipo); });
       out.push({ 'Qué revisar': que, 'Producto': e.producto || 'NO ENCONTRADO: ' + e.nota, 'Variante': e.variante || '', 'SKU': id(e), 'Sector': e.lugar, 'Cantidades': list.map(function (x) { return x.cantidad; }).join(' + '),
-        'Unidades': list.reduce(function (n, x) { return n + x.cantidad; }, 0), 'Equipos': eq.join(', '), 'Desde': e.local, 'Hasta': list[list.length - 1].local, _ver: e.sku || e.codigo || e.nota });
+        'Unidades': list.reduce(function (n, x) { return n + x.cantidad; }, 0), 'Equipos': eq.join(', '), 'Desde': e.local, 'Hasta': list[list.length - 1].local, _ids: list.map(function (x) { return x.id; }) });
     }
     act.slice().sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; }).forEach(function (e) {
       if (e.cantidad >= 500) row('Cantidad muy alta', [e]);
@@ -369,28 +380,14 @@
     return out;
   }
 
-  /* Filas para el archivo de carga de Toma de inventario de Bsale, en el orden de la plantilla. */
+  /* Filas para el archivo de carga de Toma de inventario de Bsale. Solo lleva los productos de la toma (activos y con
+     control de stock). Lo contado que queda fuera se informa aparte con pendingInBsale. */
   function buildToma(items, events, opts) {
-    var t = totals(events), out = [], extra = [], known = {};
-    items.slice().sort(function (a, b) { return a.orden - b.orden; }).forEach(function (it) {
-      var c = t.bySku[it.sku]; known[it.sku] = true;
-      if (it.soloLista) { // no está en la plantilla: solo si se contó, al final y marcado
-        if (c) extra.push({ sku: skuOut(it), nombre: (listState(it) === 'Activo' ? 'FALTA EN LA PLANTILLA' : listState(it).toUpperCase() + ' EN BSALE') + ': ' + it.nombreBsale, cantidad: c.total, contado: true, noEncontrado: true });
-        return;
-      }
+    var t = totals(events), out = [];
+    items.filter(function (it) { return !it.soloLista; }).sort(function (a, b) { return a.orden - b.orden; }).forEach(function (it) {
+      var c = t.bySku[it.sku];
       if (!c && opts && opts.soloContados) return;
       out.push({ sku: skuOut(it), nombre: it.nombreBsale || (it.producto + (it.variante ? ' ' + it.variante : '')), cantidad: c ? c.total : 0, contado: !!c });
-    });
-    out = out.concat(extra);
-    // SKU contados que no están en ningún archivo cargado: tampoco se omiten.
-    var names = {}; events.forEach(function (e) { if (e.type === 'conteo' && e.sku && !known[e.sku]) names[e.sku] = e.producto + (e.variante ? ' ' + e.variante : ''); });
-    Object.keys(t.bySku).forEach(function (k) {
-      if (!known[k]) out.push({ sku: k, nombre: 'SKU FUERA DE LA PLANTILLA: ' + (names[k] || ''), cantidad: t.bySku[k].total, contado: true, noEncontrado: true });
-    });
-    // Productos registrados como "no encontrados": van al final, marcados, para revisarlos a mano.
-    Object.keys(t.notFound).forEach(function (k) {
-      var n = t.notFound[k];
-      out.push({ sku: k.indexOf('(sin código)') === 0 ? '' : k, nombre: 'NO ENCONTRADO EN BSALE' + (n.notas.length ? ': ' + n.notas.join(' | ') : ''), cantidad: n.total, contado: true, noEncontrado: true });
     });
     return out;
   }
@@ -408,12 +405,39 @@
     return out;
   }
 
+  /* Aplica las correcciones hechas al revisar, sin tocar los registros. "changes" es { id del registro: corrección };
+     una corrección puede traer cantidad, sku (con su producto), lugar o excluir. Devuelve copias corregidas que
+     conservan los valores contados en "original". Un traslado posterior a la corrección manda sobre su sector. */
+  function applyChanges(events, changes) {
+    if (!changes || !Object.keys(changes).length) return events;
+    var lastMove = {};
+    events.forEach(function (e) { if (e.type === 'traslado' && !(lastMove[e.mueve] > e.ts)) lastMove[e.mueve] = e.ts; });
+    return events.map(function (e) {
+      var c = e.type === 'conteo' ? changes[e.id] : null;
+      if (!c || c.deshecho) return e;
+      var o = Object.assign({}, e, { corregido: c, original: { cantidad: e.cantidad, sku: e.sku, codigo: e.codigo, producto: e.producto, variante: e.variante, nota: e.nota, lugar: e.lugar } });
+      if (c.cantidad != null) { o.cantidad = c.cantidad; o.operacion = c.operacion || ''; delete o.cajas; delete o.sobresPorCaja; }
+      if (c.sku) { o.sku = c.sku; o.barcode = c.barcode; o.producto = c.producto; o.variante = c.variante; }
+      if (c.lugar && !(lastMove[e.id] > c.ts)) { o.lugar = c.lugar; o.lugarFijo = true; }
+      if (c.excluir) o.excluido = true;
+      return o;
+    });
+  }
+
+  /* Une correcciones o avisos solucionados de dos equipos: para cada clave manda lo más reciente.
+     Lo deshecho se guarda marcado, para que no reaparezca al importar un archivo antiguo. */
+  function mergeLatest(a, b) {
+    var out = Object.assign({}, a || {});
+    Object.keys(b || {}).forEach(function (k) { if (b[k] && b[k].ts && (!out[k] || b[k].ts > out[k].ts)) out[k] = b[k]; });
+    return out;
+  }
+
   /* Eventos vigentes: los registros de conteo que no fueron anulados, con su sector actual. */
   function activeEvents(events) {
     var voided = {}, moved = movedPlaces(events);
     events.forEach(function (e) { if (e.type === 'anulacion' && e.anula) voided[e.anula] = true; });
-    return events.filter(function (e) { return e.type === 'conteo' && !voided[e.id]; }).map(function (e) {
-      return moved[e.id] && moved[e.id] !== e.lugar ? Object.assign({}, e, { lugar: moved[e.id] }) : e;
+    return events.filter(function (e) { return e.type === 'conteo' && !voided[e.id] && !e.excluido; }).map(function (e) {
+      return moved[e.id] && !e.lugarFijo && moved[e.id] !== e.lugar ? Object.assign({}, e, { lugar: moved[e.id] }) : e;
     });
   }
 
@@ -579,17 +603,17 @@
     var moved = movedPlaces(events);
     var registro = events.slice().sort(function (x, y) { return x.ts < y.ts ? -1 : x.ts > y.ts ? 1 : 0; }).map(function (e, i) {
       return {
-        'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': moved[e.id] || e.lugar || '', 'Sector original': e.type === 'traslado' ? e.desde || '' : moved[e.id] && moved[e.id] !== e.lugar ? e.lugar : '',
+        'N°': i + 1, 'Fecha y hora': e.local || e.ts, 'Sector': (!e.lugarFijo && moved[e.id]) || e.lugar || '', 'Sector original': e.type === 'traslado' ? e.desde || '' : e.original && e.original.lugar !== e.lugar ? e.original.lugar : !e.lugarFijo && moved[e.id] && moved[e.id] !== e.lugar ? e.lugar : '',
         'Tipo': e.type === 'anulacion' ? 'ANULACIÓN' : e.type === 'traslado' ? 'TRASLADO' : 'Conteo',
         'Código leído': e.codigo || '', 'SKU': e.sku || e.codigo || '', 'Producto': e.producto || (e.sku || e.type !== 'conteo' ? '' : 'NO ENCONTRADO: ' + (e.nota || '')), 'Variante': e.variante || '',
-        'Cantidad': e.type === 'conteo' ? e.cantidad : '', 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': (e.match || '') + (e.sugerido ? ' · calza con el SKU ' + skuOut(e.sugerido) + ', sin confirmar' : ''), 'Anula registro': e.anulaN || '', 'Mueve registro': e.mueveN || '',
+        'Cantidad': e.type === 'conteo' ? (e.excluido ? 0 : e.cantidad) : '', 'Cantidad contada': e.original ? e.original.cantidad : '', 'Corrección': e.excluido ? 'No se cuenta' : e.corregido ? 'Corregido' : '', 'Cajas': e.cajas || '', 'Sobres por caja': e.sobresPorCaja || '', 'Operación': e.operacion || '', 'Coincidencia': (e.match || '') + (e.sugerido ? ' · calza con el SKU ' + skuOut(e.sugerido) + ', sin confirmar' : ''), 'Anula registro': e.anulaN || '', 'Mueve registro': e.mueveN || '',
         'Equipo': e.equipo || '', 'Nota': e.nota || '', 'ID': e.id
       };
     });
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };
   }
 
-  var api = { countAlerts: countAlerts, skuOut: skuOut, isProductReport: isProductReport, parseProductRows: parseProductRows, resolveEvents: resolveEvents, pendingInBsale: pendingInBsale, listState: listState, movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
+  var api = { applyChanges: applyChanges, mergeLatest: mergeLatest, isSolved: isSolved, templateFromProducts: templateFromProducts, countAlerts: countAlerts, skuOut: skuOut, isProductReport: isProductReport, parseProductRows: parseProductRows, resolveEvents: resolveEvents, pendingInBsale: pendingInBsale, listState: listState, movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
     lookup: lookup, searchText: searchText, activeEvents: activeEvents, totals: totals, mergeEvents: mergeEvents, buildReport: buildReport, fold: fold };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(this);

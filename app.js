@@ -1,7 +1,7 @@
 /* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
 (function () {
   'use strict';
-  var VERSION = '1.5.0';
+  var VERSION = '1.6.0';
   var C = window.Core;
 
   // ---------- Utilidades ----------
@@ -57,19 +57,26 @@
 
   // ---------- Estado ----------
   var S = {
-    catalog: null, template: null, stock: null, products: null, learned: {}, index: C.buildIndex([]), events: [], places: [], place: '', boxes: {}, bySku: {},
+    catalog: null, template: null, stock: null, products: null, base: null, learned: {}, ajustes: {}, resueltos: {}, index: C.buildIndex([]), events: [], places: [], place: '', boxes: {}, bySku: {},
     settings: { device: '', sound: true, fast: false, bigQty: 30, showBsale: false }, deviceId: ''
   };
   var totalsCache = null;
   function sortEvents() { S.events.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; }); totalsCache = null; }
-  // Totales de los registros tal como se guardaron. La vista solo agrega sugerencias (ver resolveEvents en core.js).
+  // Vista de los registros: lo contado, más las correcciones de la revisión (S.ajustes) y las sugerencias. S.events nunca se corrige.
   function T() {
-    if (!totalsCache) { var view = C.resolveEvents(S.events, S.index, S.learned); totalsCache = C.totals(view); totalsCache.view = view; }
+    if (!totalsCache) { var view = C.resolveEvents(C.applyChanges(S.events, S.ajustes), S.index, S.learned); totalsCache = C.totals(view); totalsCache.view = view; }
     return totalsCache;
   }
   function V() { return T().view; }
   function NF() { var t = T(); return t.nf || (t.nf = C.knownNotFound(V())); } // no encontrados ya registrados, por código
-  function placeOf(e) { var t = T(); if (!t.moved) t.moved = C.movedPlaces(S.events); return t.moved[e.id] || e.lugar; } // sector actual del registro
+  function placeOf(e) { // sector actual del registro
+    var t = T();
+    if (!t.place) {
+      var moved = C.movedPlaces(S.events); t.place = {};
+      t.view.forEach(function (x) { if (x.type === 'conteo') t.place[x.id] = (!x.lugarFijo && moved[x.id]) || x.lugar; });
+    }
+    return t.place[e.id] || e.lugar;
+  }
   function voidedSet() { var v = {}; S.events.forEach(function (e) { if (e.type === 'anulacion') v[e.anula] = e; }); return v; }
 
   function setSaved(ok, msg) {
@@ -133,7 +140,7 @@
     var lp = $('logPlace'), cur = lp.value;
     lp.innerHTML = '<option value="">Todos los sectores</option>' + placesInUse().map(function (p) { return '<option' + (p === cur ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('');
     $('placeList').innerHTML = S.places.map(function (p, i) {
-      var n = C.activeEvents(S.events).filter(function (e) { return e.lugar === p; }).length;
+      var n = C.activeEvents(V()).filter(function (e) { return e.lugar === p; }).length;
       return '<li><span>' + esc(p) + ' <small class="muted">(' + n + ' registros)</small></span>' +
         '<span><button class="ghost small" data-ren="' + i + '">Renombrar</button> <button class="ghost small" data-del="' + i + '">Quitar</button></span></li>';
     }).join('') || '<li class="muted">Aún no hay sectores. Agrega por ejemplo "Bodega A", "Bodega B" y "Tienda".</li>';
@@ -149,10 +156,10 @@
   // ---------- Estado visible ----------
   function inTemplate() { return S.catalog.items.reduce(function (n, it) { return n + (it.soloLista ? 0 : 1); }, 0); }
   // Etiqueta para productos que están en la lista completa pero no en la plantilla de inventario.
-  function stateText(it) { return !it.soloLista ? '' : C.listState(it) === 'Activo' ? 'No está en la plantilla' : C.listState(it) + ' en Bsale'; }
+  function stateText(it) { return !it.soloLista ? '' : C.listState(it) === 'Activo' ? 'No está en la toma de inventario' : C.listState(it) + ' en Bsale'; }
   function updateStatus() {
-    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(inTemplate()) + ' SKU' + (S.products ? ' + ' + fmt(S.catalog.items.length - inTemplate()) + ' fuera de plantilla' : '') + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.template ? ' · falta plantilla' : '')) : 'Sin archivos de Bsale';
-    var n = S.place ? C.activeEvents(S.events).filter(function (e) { return e.lugar === S.place; }).reduce(function (a, e) { return a + e.cantidad; }, 0) : 0;
+    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(inTemplate()) + ' SKU' + (S.products ? ' + ' + fmt(S.catalog.items.length - inTemplate()) + ' inactivos o sin stock' : '') + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.base ? ' · falta la lista de productos' : '')) : 'Sin archivos de Bsale';
+    var n = S.place ? C.activeEvents(V()).filter(function (e) { return e.lugar === S.place; }).reduce(function (a, e) { return a + e.cantidad; }, 0) : 0;
     $('stPlace').textContent = S.place ? (S.place + ': ' + fmt(n) + ' unidades') : '';
     $('noPlaceWarn').classList.toggle('hidden', !!S.place);
     $('noCatalogWarn').classList.toggle('hidden', !!S.catalog);
@@ -166,7 +173,7 @@
     var code = C.norm(raw);
     if (!code) return;
     if (!S.place) { beep('error'); alertBox('Falta el sector', 'Elige arriba en qué sector estás antes de escanear.', function () { $('placeSel').focus(); }); return; }
-    if (!S.catalog) { beep('error'); alertBox('Falta la plantilla', 'Carga la plantilla de Toma de inventario de Bsale en Ajustes.'); return; }
+    if (!S.catalog) { beep('error'); alertBox('Falta la lista de productos', 'Carga la lista de productos de Bsale en Ajustes.'); return; }
     var r = C.lookup(S.index, code), box = getBox(code), nf = NF()[code];
     if (box) { beep('ok'); askQty(S.bySku[box.sku], code, 'caja sellada', box); return; }
     // Un código ya registrado como "no encontrado" se reconoce con el mismo nombre.
@@ -483,7 +490,7 @@
     var dest = S.places.filter(function (p) { return p !== from; });
     if (!dest.length) { alertBox('Falta un sector', 'Crea primero el otro sector en Ajustes → Sectores.'); return; }
     var same = V().filter(function (e) {
-      return e.type === 'conteo' && !v[e.id] && placeOf(e) === from && (target.sku ? e.sku === target.sku : !e.sku && C.nfKey(e) === C.nfKey(target));
+      return e.type === 'conteo' && !v[e.id] && !e.excluido && placeOf(e) === from && (target.sku ? e.sku === target.sku : !e.sku && C.nfKey(e) === C.nfKey(target));
     });
     var total = same.reduce(function (a, e) { return a + e.cantidad; }, 0);
     openModal('<h2>Cambiar de sector</h2><div class="item-card"><div class="item-name">' + esc(target.producto || target.nota || target.codigo) + '</div>' +
@@ -500,6 +507,7 @@
           if (!to) { $('mvErr').textContent = 'Elige el sector de destino.'; beep('error'); return; }
           // Siempre posterior a los traslados ya hechos, aunque el reloj de otro equipo esté adelantado.
           var now = new Date(), last = S.events.reduce(function (a, e) { return e.type === 'traslado' && e.ts > a ? e.ts : a; }, '');
+          list.forEach(function (e) { if (e.corregido && e.corregido.ts > last) last = e.corregido.ts; });
           var ts = now.toISOString(); if (ts <= last) ts = new Date(Date.parse(last) + 1).toISOString();
           var out = list.map(function (e) {
             return { id: uid(), type: 'traslado', mueve: e.id, mueveN: (e.producto || e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + '): ' + from + ' → ' + to,
@@ -530,6 +538,14 @@
   function qtyDetail(e) {
     return (e.cajas ? ' · ' + fmt(e.cajas) + (e.cajas === 1 ? ' caja × ' : ' cajas × ') + fmt(e.sobresPorCaja) : '') + (e.operacion ? ' · ' + e.operacion : '');
   }
+  function fixText(e) {
+    if (!e.corregido) return '';
+    if (e.excluido) return ' · <b class="fix-t">NO SE CUENTA (revisión)</b>';
+    var o = e.original, w = [];
+    if (o.cantidad !== e.cantidad) w.push('contado: ' + fmt(o.cantidad));
+    if (o.sku !== e.sku) w.push('leído como: ' + (o.producto || o.nota || o.codigo));
+    return ' · <b class="fix-t">CORREGIDO' + (w.length ? ' (' + esc(w.join(', ')) + ')' : '') + '</b>';
+  }
   function rowActions(e) {
     return '<span class="row-actions"><button class="ghost small" data-move="' + e.id + '">Mover</button><button class="ghost small" data-void="' + e.id + '">Anular</button></span>';
   }
@@ -537,9 +553,9 @@
     var v = voidedSet();
     var mine = V().filter(function (e) { return e.type === 'conteo' && e.deviceId === S.deviceId; }).slice(-15).reverse();
     $('recentList').innerHTML = mine.map(function (e) {
-      var dead = !!v[e.id];
+      var dead = !!v[e.id] || e.excluido;
       return '<li class="' + (dead ? 'voided' : '') + '"><div><b>+' + e.cantidad + '</b> ' + esc(e.producto || ('NO ENCONTRADO: ' + (e.nota || ''))) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(placeOf(e)) + ' · ' + esc(e.sku || e.codigo) + esc(qtyDetail(e)) + (dead ? ' · ANULADO' : '') + '</div></div>' +
+        '<div class="muted small">' + esc(e.local.slice(11)) + ' · ' + esc(placeOf(e)) + ' · ' + esc(e.sku || e.codigo) + esc(qtyDetail(e)) + fixText(e) + (dead && !e.excluido ? ' · ANULADO' : '') + '</div></div>' +
         (dead ? '' : rowActions(e)) + '</li>';
     }).join('') || '<li class="muted">Todavía no hay registros.</li>';
   }
@@ -557,15 +573,51 @@
       var e = x.e;
       if (e.type === 'anulacion') return '<tr class="void-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">ANULA: ' + esc(e.anulaN) + '</td></tr>';
       if (e.type === 'traslado') return '<tr class="move-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">MOVIDO: ' + esc(e.mueveN) + '</td></tr>';
-      var dead = !!v[e.id], here = placeOf(e);
-      return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(here) + (here !== e.lugar ? '<div class="muted small">antes ' + esc(e.lugar) + '</div>' : '') + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.match) + (e.sugerido ? ' · calza con ' + esc(e.sugerido.producto) + ', sin confirmar' : '') + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + (dead ? ' · ANULADO' : '') + '</div>' + (dead ? '' : rowActions(e)) + '</td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td></tr>';
+      var dead = !!v[e.id] || e.excluido, here = placeOf(e), was = e.original ? e.original.lugar : e.lugar;
+      return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(here) + (here !== was ? '<div class="muted small">antes ' + esc(was) + '</div>' : '') + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
+        '<div class="muted small">' + esc(e.match) + (e.sugerido ? ' · calza con ' + esc(e.sugerido.producto) + ', sin confirmar' : '') + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + fixText(e) + (dead && !e.excluido ? ' · ANULADO' : '') + '</div>' + (v[e.id] ? '' : '<span class="row-actions"><button class="ghost small" data-fix="' + e.id + '">Corregir</button></span>') + (dead ? '' : rowActions(e)) + '</td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td></tr>';
     }).join('');
   }
 
   // ---------- Resumen ----------
   var PEND_COLS = ['Qué hacer', 'Producto', 'Variante', 'Unidades', 'SKU en Bsale', 'Código leído', 'Estado en Bsale', 'Sugerencia', 'Nota del conteo', 'Sectores', 'Equipos'];
   var ALERT_COLS = ['Qué revisar', 'Producto', 'Variante', 'Cantidades', 'Unidades', 'SKU', 'Sector', 'Equipos', 'Desde', 'Hasta'];
+  var REV_COLS = ['Qué hacer', 'Producto', 'Detalle', 'Unidades', 'SKU', 'Sector', 'Equipos'];
+  var DONE_COLS = ['Tipo', 'Producto', 'Antes', 'Ahora', 'Nota', 'Equipo', 'Fecha'];
+  var sumRows = []; // filas que se ven en la tabla de Resumen, para los botones
+  function openAlerts() { return C.countAlerts(V()).filter(function (r) { return !C.isSolved(r, S.resueltos); }); }
+  function pendingRows() { return C.pendingInBsale(S.index, V(), !!S.products); }
+  // Todo lo que falta resolver, en una sola lista.
+  function reviewRows(alerts, pend) {
+    return alerts.map(function (r) {
+      return { 'Qué hacer': 'REVISAR CONTEO: ' + r['Qué revisar'], 'Producto': r.Producto + (r.Variante ? ' — ' + r.Variante : ''), 'Detalle': r.Cantidades + ' · ' + r.Desde + (r.Hasta !== r.Desde ? ' a ' + r.Hasta.slice(11) : ''), 'Unidades': r.Unidades, 'SKU': r.SKU, 'Sector': r.Sector, 'Equipos': r.Equipos, _alert: r };
+    }).concat(pend.map(function (r) {
+      return { 'Qué hacer': r['Qué hacer'], 'Producto': r.Producto + (r.Variante ? ' — ' + r.Variante : ''), 'Detalle': [r['Estado en Bsale'], r.Sugerencia, r['Nota del conteo'] ? 'Anotado: ' + r['Nota del conteo'] : ''].filter(Boolean).join('. '), 'Unidades': r.Unidades, 'SKU': r['SKU en Bsale'] || r['Código leído'], 'Sector': r.Sectores, 'Equipos': r.Equipos, _pend: r };
+    }));
+  }
+  function doneRows() {
+    var out = [], byId = {};
+    V().forEach(function (e) { byId[e.id] = e; });
+    Object.keys(S.ajustes).forEach(function (id) {
+      var c = S.ajustes[id], e = byId[id]; if (c.deshecho || !e || !e.original) return;
+      var o = e.original;
+      out.push({ 'Tipo': 'Corrección', 'Producto': e.producto || e.nota || e.codigo, 'Antes': '×' + o.cantidad + ' · ' + o.lugar + ' · ' + (o.sku || o.nota || o.codigo), 'Ahora': e.excluido ? 'No se cuenta' : '×' + e.cantidad + ' · ' + placeOf(e) + ' · ' + (e.sku || e.nota || e.codigo),
+        'Nota': c.nota || '', 'Equipo': c.equipo || '', 'Fecha': c.local, _undo: id, _ts: c.ts });
+    });
+    Object.keys(S.resueltos).forEach(function (k) {
+      var x = S.resueltos[k]; if (x.deshecho) return;
+      out.push({ 'Tipo': 'Aviso solucionado', 'Producto': x.producto, 'Antes': x.que + ' (' + x.detalle + ')', 'Ahora': 'Solucionado', 'Nota': x.nota || '', 'Equipo': x.equipo || '', 'Fecha': x.local, _reopen: k, _ts: x.ts });
+    });
+    return out.sort(function (a, b) { return a._ts < b._ts ? 1 : -1; });
+  }
+  function rowButtons(r) {
+    var i = sumRows.indexOf(r), p = r._pend || (r._key != null ? r : null), h = '';
+    if (r._undo || r._reopen) return '<button class="small" data-undo="' + i + '">Deshacer</button>';
+    if (p && p._sug) h += '<button class="small primary" data-confirm="' + esc(p._key) + '" data-sku="' + esc(p._sug) + '">Confirmar</button>';
+    if (p && (!p._ids || p['Qué hacer'] !== 'ACTIVAR' || p._sug)) h += '<button class="small" data-assign="' + esc(p._key) + '">Asignar</button>';
+    if (r._ids || r._alert || r._pend) h += '<button class="small' + (p ? '' : ' primary') + '" data-review="' + i + '">Revisar</button>';
+    return '<span class="row-actions">' + h + '</span>';
+  }
   var CODE_COLS = ['SKU en Bsale', 'Código leído', 'Producto', 'Variante', 'Unidades', 'Registros', 'Diferencia de código', 'Revisar', 'Sectores', 'Equipos'];
   function renderSummary() {
     if (!S.catalog) { $('sumCards').innerHTML = '<p class="muted">Carga la planilla para ver el resumen.</p>'; $('sumTable').innerHTML = ''; return; }
@@ -575,10 +627,10 @@
     var unitsC = counted.reduce(function (a, r) { return a + r.Contado; }, 0);
     var unitsB = S.stock ? fmt(S.catalog.items.reduce(function (a, it) { return a + (it.stock || 0); }, 0)) : '—';
     var nf = rep.noEncontrados.reduce(function (a, r) { return a + r.Cantidad; }, 0);
-    var pend = C.pendingInBsale(S.index, V(), !!S.products);
-    var alerts = C.countAlerts(V());
+    var pend = pendingRows(), alerts = openAlerts();
     var cards = [
-      ['SKU en la plantilla', fmt(inTemplate())], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
+      ['Por resolver', fmt(pend.length + alerts.length)],
+      ['SKU en la toma de inventario', fmt(inTemplate())], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
       ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', unitsB], ['Unidades no encontradas', fmt(nf)], ['Productos por activar, crear o revisar', fmt(pend.length)], ['Posibles problemas de conteo', fmt(alerts.length)]
     ].filter(function (c) { return S.stock || ['Sin contar con stock en Bsale', 'SKU con diferencia', 'Unidades en Bsale'].indexOf(c[0]) < 0; });
     $('sumCards').innerHTML = cards.map(function (c) { return '<div class="card"><div class="card-n">' + c[1] + '</div><div class="card-l">' + c[0] + '</div></div>'; }).join('');
@@ -587,11 +639,25 @@
     var rows, cols;
     $('codeDiffBox').classList.toggle('hidden', mode !== 'codes'); $('pendBox').classList.toggle('hidden', mode !== 'pending');
     $('alertBoxSum').classList.toggle('hidden', mode !== 'alerts');
-    if (mode === 'alerts') { rows = alerts; cols = [''].concat(ALERT_COLS); }
+    $('reviewBox').classList.toggle('hidden', mode !== 'review'); $('doneBox').classList.toggle('hidden', mode !== 'done');
+    var done = mode === 'review' || mode === 'done' ? doneRows() : [];
+    if (mode === 'review') {
+      rows = reviewRows(alerts, pend); cols = [''].concat(REV_COLS);
+      $('reviewLeft').textContent = rows.length ? 'Quedan ' + fmt(rows.length) + ' por resolver' : 'Todo resuelto: 0 por resolver';
+      var cnt = {}; pend.forEach(function (r) { cnt[r['Qué hacer']] = (cnt[r['Qué hacer']] || 0) + 1; });
+      $('reviewInfo').textContent = ['Conteo por revisar: ' + alerts.length].concat(Object.keys(cnt).map(function (k) { return k.charAt(0) + k.slice(1).toLowerCase() + ': ' + cnt[k]; })).join(' · ') +
+        ' — Ya hechos: ' + fmt(done.length);
+      var sug = pend.filter(function (r) { return r._sug; }).length;
+      $('btnConfirmAll2').classList.toggle('hidden', !sug); $('btnConfirmAll2').textContent = 'Confirmar los ' + sug + ' que calzan por código';
+      $('reviewWarn').classList.toggle('hidden', !!S.products);
+    } else if (mode === 'done') {
+      rows = done; cols = [''].concat(DONE_COLS); $('btnReset').classList.toggle('hidden', !done.length);
+      $('doneInfo').textContent = done.length + (done.length === 1 ? ' cambio' : ' cambios') + ' de revisión. Lo contado sigue guardado tal como se registró.';
+    } else if (mode === 'alerts') { rows = alerts; cols = [''].concat(ALERT_COLS); }
     else if (mode === 'pending') {
       rows = pend; cols = [''].concat(PEND_COLS);
       var by = {}; pend.forEach(function (r) { by[r['Qué hacer']] = (by[r['Qué hacer']] || 0) + 1; });
-      $('pendInfo').textContent = pend.length ? Object.keys(by).map(function (k) { return k + ': ' + by[k]; }).join(' · ') : 'Todo lo contado está en la plantilla.';
+      $('pendInfo').textContent = pend.length ? Object.keys(by).map(function (k) { return k + ': ' + by[k]; }).join(' · ') : 'Todo lo contado está en la toma de inventario.';
       var sg = pend.filter(function (r) { return r._sug; }).length;
       $('btnConfirmAll').classList.toggle('hidden', !sg); $('btnConfirmAll').textContent = 'Confirmar los ' + sg + ' que calzan por código';
       $('pendWarn').classList.toggle('hidden', !!S.products);
@@ -608,11 +674,11 @@
       cols = ['SKU', 'Producto', 'Variante', 'Stock Bsale', 'Contado', 'Diferencia'].concat(rep.lugares);
     }
     if (f) rows = rows.filter(function (r) { return C.fold(cols.map(function (c) { return r[c]; }).join(' ')).indexOf(f) >= 0; });
+    sumRows = rows;
     $('sumTable').querySelector('thead').innerHTML = '<tr>' + cols.map(function (c) { return '<th>' + esc(c) + '</th>'; }).join('') + '</tr>';
     $('sumTable').querySelector('tbody').innerHTML = rows.slice(0, 1000).map(function (r) {
       return '<tr>' + cols.map(function (c) {
-        if (c === '' && r._ver) return '<td><button class="small" data-see="' + esc(r._ver) + '">Ver</button></td>';
-        if (c === '' && r._key != null) return '<td><span class="row-actions">' + (r._sug ? '<button class="small primary" data-confirm="' + esc(r._key) + '" data-sku="' + esc(r._sug) + '">Confirmar</button>' : '') + '<button class="small" data-assign="' + esc(r._key) + '">Asignar</button></span></td>';
+        if (c === '') return '<td>' + rowButtons(r) + '</td>';
         var v = r[c]; var cls = c === 'Diferencia' && v ? (v > 0 ? ' class="pos"' : ' class="neg"') : '';
         return '<td' + cls + '>' + esc(typeof v === 'number' && c === 'Diferencia' && v > 0 ? '+' + v : v) + '</td>';
       }).join('') + '</tr>';
@@ -620,33 +686,131 @@
   }
 
 
-  // Registros vigentes de una fila de Resumen, tal como se guardaron. La clave es "nf:código o nota" o "sku:SKU".
+  // Registros vigentes de una fila de Resumen. La clave es "nf:código o nota" o "sku:SKU".
   function groupOf(key) {
-    var v = voidedSet(), bySkuKey = key.indexOf('sku:') === 0, k = key.replace(/^(sku|nf):/, '');
-    return S.events.filter(function (e) { return e.type === 'conteo' && !v[e.id] && (bySkuKey ? e.sku === k : !e.sku && C.nfKey(e) === k); });
+    var bySkuKey = key.indexOf('sku:') === 0, k = key.replace(/^(sku|nf):/, '');
+    return C.activeEvents(V()).filter(function (e) { return bySkuKey ? e.sku === k : !e.sku && C.nfKey(e) === k; });
   }
-  // Pasa registros a otro producto. No borra ni edita nada: anula los originales y crea registros nuevos con el SKU,
-  // en el mismo sector y cantidad. El id sale del original, así dos equipos que asignan lo mismo no lo suman dos veces.
-  function saveAssign(pairs, okText) {
-    var now = new Date(), out = [];
-    pairs.forEach(function (p) {
-      var it = p.it;
-      p.group.forEach(function (e) {
-        var desc = (e.producto || e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + ', ' + placeOf(e) + ')';
-        out.push({ id: e.id + ':anula', type: 'anulacion', anula: e.id, anulaN: desc + ' → asignado a ' + it.sku, ts: now.toISOString(), local: localStamp(now), lugar: placeOf(e),
-          codigo: e.codigo, sku: e.sku || '', cantidad: 0, equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
-        var n = { id: e.id + ':asigna', type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: placeOf(e), codigo: e.codigo || '', sku: it.sku, barcode: it.barcode,
-          producto: it.producto, variante: it.variante, cantidad: e.cantidad, match: e.sku ? (/^caja sellada/.test(e.match || '') ? e.match : 'asignado desde otro SKU') : e.codigo ? LEARN : 'asignado desde no encontrado',
-          nota: 'Asignado desde ' + (e.sku ? 'el SKU ' + e.sku : 'no encontrado') + ', registro original ' + e.local + (e.nota ? ': ' + e.nota : ''), origen: e.id,
-          equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION };
-        ['cajas', 'sobresPorCaja', 'operacion'].forEach(function (k) { if (e[k] != null) n[k] = e[k]; });
-        out.push(n);
-      });
+
+  // ---------- Revisión: correcciones y avisos solucionados ----------
+  // Se guardan aparte de los registros ("ajustes" y "resueltos"), así que siempre se puede volver a lo contado.
+  function stampOf(prev) { // fecha siempre posterior a la del cambio anterior, aunque venga de un equipo con el reloj adelantado
+    var now = new Date(), ts = now.toISOString();
+    if (prev && ts <= prev.ts) ts = new Date(Date.parse(prev.ts) + 1).toISOString();
+    return { ts: ts, local: localStamp(now), equipo: S.settings.device || '', v: VERSION };
+  }
+  function afterReview() { rebuildCatalog(); renderRecent(); updateStatus(); renderPlaces(); renderTab(currentTab); }
+  // list: [{ id, campos }]. Con campos null se vuelve a lo contado. Con keep se conservan las otras correcciones del registro.
+  function saveChanges(list, keep) {
+    var next = Object.assign({}, S.ajustes);
+    list.forEach(function (x) {
+      var prev = next[x.id], base = keep && prev && !prev.deshecho ? prev : {};
+      next[x.id] = Object.assign({}, base, x.campos || { deshecho: true }, stampOf(prev));
     });
-    return putEvents(out).then(function () {
-      S.events = S.events.concat(out); sortEvents(); learnCodes();
-      closeModal(); setSaved(true, 'Asignado ' + localStamp(now).slice(11)); flash(okText, true); renderSummary(); renderRecent(); updateStatus();
-    }).catch(function (err) { setSaved(false); alertBox('No se pudo asignar', esc(err.message)); });
+    return kvSet('ajustes', next).then(function () { S.ajustes = next; totalsCache = null; setSaved(true, 'Corregido ' + localStamp(new Date()).slice(11)); afterReview(); });
+  }
+  function productFields(it) { return { sku: it.sku, barcode: it.barcode, producto: it.producto, variante: it.variante }; }
+  function failSave(err) { setSaved(false); beep('error'); alertBox('No se pudo guardar', esc(err.message)); }
+  function saveAssign(pairs, okText) {
+    var list = [];
+    pairs.forEach(function (p) { p.group.forEach(function (e) { list.push({ id: e.id, campos: productFields(p.it) }); }); });
+    return saveChanges(list, true).then(function () { closeModal(); flash(okText, true); }).catch(failSave);
+  }
+  function solveAlert(r, nota) {
+    var key = r['Qué revisar'] + '|' + r._ids.slice().sort().join(','), next = Object.assign({}, S.resueltos);
+    next[key] = Object.assign({ que: r['Qué revisar'], ids: r._ids, producto: r.Producto, detalle: r.Cantidades + ', ' + r.Sector, nota: nota || '' }, stampOf(S.resueltos[key]));
+    return kvSet('resueltos', next).then(function () { S.resueltos = next; renderTab(currentTab); });
+  }
+  function undoDone(r) {
+    if (r._undo) return saveChanges([{ id: r._undo, campos: null }]).then(function () { flash('Corrección deshecha', true); }).catch(failSave);
+    var next = Object.assign({}, S.resueltos); next[r._reopen] = Object.assign({}, next[r._reopen], stampOf(next[r._reopen]), { deshecho: true });
+    return kvSet('resueltos', next).then(function () { S.resueltos = next; renderTab(currentTab); flash('Aviso abierto otra vez', true); }).catch(failSave);
+  }
+  function recordOf(id) { return V().filter(function (e) { return e.id === id; })[0]; }
+  function rawOf(id) { return S.events.filter(function (e) { return e.id === id; })[0]; }
+
+  // Corrige un registro: cantidad, producto, sector, o no contarlo. "draft" conserva lo escrito al elegir otro producto.
+  function openFix(id, done, draft) {
+    var e = recordOf(id), raw = rawOf(id); if (!e || !raw || voidedSet()[id]) return;
+    var rawPlace = C.movedPlaces(S.events)[id] || raw.lugar;
+    var d = draft || { cantidad: e.corregido && e.corregido.operacion ? e.corregido.operacion : String(e.cantidad), lugar: placeOf(e), it: e.sku ? { sku: e.sku, barcode: e.barcode, producto: e.producto, variante: e.variante } : null, excluir: !!e.excluido, nota: e.corregido ? e.corregido.nota || '' : '' };
+    var places = placesInUse(); if (places.indexOf(d.lugar) < 0) places.push(d.lugar);
+    openModal('<h2>Corregir registro</h2><p class="muted">Contado: <b>×' + fmt(raw.cantidad) + '</b>' + esc(qtyDetail(raw)) + ' · ' + esc(raw.local) + ' · ' + esc(raw.lugar) + (raw.equipo ? ' · ' + esc(raw.equipo) : '') + (raw.codigo ? ' · leído ' + esc(raw.codigo) : '') + (raw.nota ? ' · "' + esc(raw.nota) + '"' : '') + '</p>' +
+      '<div class="item-card"><div class="item-name">' + esc(d.it ? d.it.producto : 'NO ENCONTRADO: ' + (raw.nota || raw.codigo)) + '</div>' + (d.it && d.it.variante ? '<div class="item-variant">' + esc(d.it.variante) + '</div>' : '') +
+      (d.it ? '<div class="item-codes">SKU <b>' + esc(d.it.sku) + '</b></div>' : '') + '<button class="small" id="fxItem">Cambiar producto</button></div>' +
+      '<label>Cantidad (acepta operaciones, ej. 24x3) <input id="fxQty" inputmode="numeric" autocomplete="off" value="' + esc(d.cantidad) + '"></label><div class="ops">' + ['×', '+', '-', '(', ')'].map(function (o) { return '<button data-op="' + o + '">' + o + '</button>'; }).join('') + '</div><div id="fxRes" class="qty-res"></div>' +
+      '<label>Sector <select id="fxPlace">' + places.map(function (p) { return '<option' + (p === d.lugar ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="check"><input type="checkbox" id="fxOut"' + (d.excluir ? ' checked' : '') + '> No contar este registro (por ejemplo, si está repetido)</label>' +
+      '<label>Nota (opcional) <input id="fxNote" autocomplete="off" value="' + esc(d.nota) + '"></label><div id="fxErr" class="err"></div>' +
+      '<div class="actions"><button class="ghost" id="fxNo">Cancelar</button>' + (e.corregido ? '<button class="ghost" id="fxBack">Volver a lo contado</button>' : '') + '<button class="primary" id="fxOk">Guardar corrección</button></div>', function (card) {
+        var inp = $('fxQty');
+        card.setAttribute('tabindex', '-1'); card.focus();
+        function finish() { closeModal(); if (done) done(); }
+        function read() { return { cantidad: inp.value, lugar: $('fxPlace').value, it: d.it, excluir: $('fxOut').checked, nota: $('fxNote').value.trim() }; }
+        function show() { var p = C.parseQty(inp.value); $('fxRes').textContent = !p.error && p.expr ? p.expr + ' = ' + fmt(p.value) : ''; $('fxErr').textContent = ''; }
+        inp.oninput = show; show();
+        card.querySelectorAll('.ops button').forEach(function (b) {
+          b.onpointerdown = b.onmousedown = function (ev) { ev.preventDefault(); };
+          b.onclick = function () { inp.value += b.dataset.op; inp.focus(); show(); };
+        });
+        $('fxItem').onclick = function () {
+          var now = read(); closeModal();
+          searchByName((raw.nota || raw.producto || '').split(/\s+/).slice(0, 3).join(' '), raw.codigo, function (it) { now.it = productFields(it); openFix(id, done, now); }, 'Cambiar producto');
+        };
+        $('fxNo').onclick = finish;
+        if ($('fxBack')) $('fxBack').onclick = function () { saveChanges([{ id: id, campos: null }]).then(finish).catch(failSave); };
+        $('fxOk').onclick = function () {
+          var x = read(), p = C.parseQty(x.cantidad), c = {};
+          if (p.error && !x.excluir) { $('fxErr').textContent = p.error + (/1 o más/.test(p.error) ? ' Si no hay ninguna, marca "No contar este registro".' : ''); beep('error'); return; }
+          if (!p.error && p.value !== raw.cantidad) { c.cantidad = p.value; if (p.expr) c.operacion = p.expr; }
+          if (x.it && x.it.sku !== raw.sku) Object.assign(c, x.it);
+          if (x.lugar !== rawPlace) c.lugar = x.lugar;
+          if (x.excluir) c.excluir = true;
+          if (!Object.keys(c).length) c = null; else if (x.nota) c.nota = x.nota;
+          if (!c && !e.corregido) { finish(); return; } // nada cambió
+          this.disabled = true;
+          saveChanges([{ id: id, campos: c }]).then(function () { beep('save'); finish(); flash(c ? 'Corrección guardada' : 'Quedó como se contó', true); }).catch(failSave);
+        };
+      });
+  }
+
+  // Muestra los registros de una fila de Resumen para corregirlos o darla por solucionada.
+  function openReview(r) {
+    var a = r._alert || (r['Qué revisar'] ? r : null), p = a ? null : r._pend || r, ids = (a || p)._ids, v = voidedSet();
+    var list = V().filter(function (e) { return ids.indexOf(e.id) >= 0; });
+    var open = a && openAlerts().some(function (x) { return x['Qué revisar'] === a['Qué revisar'] && x._ids.some(function (id) { return ids.indexOf(id) >= 0; }); });
+    var help = a ? (open ? 'Si está bien, márcalo como solucionado. Si no, corrige el registro que tenga el problema.' : 'Con la corrección, este aviso ya no aparece.')
+      : p['Qué hacer'] === 'ACTIVAR' ? 'Actívalo en Bsale. Esta línea se cierra al cargar una lista de productos nueva donde aparezca activo.' + (p._sug ? ' Antes, confirma que es el producto correcto.' : '')
+      : p['Qué hacer'] === 'CREAR' ? 'Créalo en Bsale con este mismo código y carga una lista de productos nueva. Si ya existe con otro código, usa Asignar.'
+      : p['Qué hacer'] === 'LISTA NUEVA' ? 'Ya está activo. Esta línea se cierra al cargar una lista de productos nueva.' : p.Sugerencia;
+    openModal('<h2>' + esc(a ? a['Qué revisar'] : p['Qué hacer']) + '</h2><p><b>' + esc((a || p).Producto) + '</b>' + ((a || p).Variante ? ' — ' + esc((a || p).Variante) : '') + '</p><p class="muted">' + esc(help) + '</p><ul class="confirm-list">' +
+      list.map(function (e) {
+        var dead = v[e.id] || e.excluido;
+        return '<li class="rev-li"><span class="' + (dead ? 'voided' : '') + '"><b>×' + fmt(e.cantidad) + '</b> · ' + esc(placeOf(e)) + ' · ' + esc(e.local) + '<br><small class="muted">' + esc(e.equipo || '') + ' · ' + esc(e.match) + esc(qtyDetail(e)) + fixText(e) + '</small></span>' +
+          (v[e.id] ? '' : '<button class="small" data-fixin="' + e.id + '">Corregir</button>') + '</li>';
+      }).join('') + '</ul>' + (open ? '<label>Nota (opcional) <input id="rvNote" autocomplete="off" placeholder="Ej: contado otra vez, está bien"></label>' : '') +
+      '<div class="actions"><button class="ghost" id="rvNo">Cerrar</button>' + (open ? '<button class="primary" id="rvOk">Marcar como solucionado</button>' : '') + '</div>', function (card) {
+        card.setAttribute('tabindex', '-1'); card.focus();
+        $('rvNo').onclick = closeModal;
+        card.querySelectorAll('[data-fixin]').forEach(function (b) { b.onclick = function () { closeModal(); openFix(b.dataset.fixin, function () { openReview(r); }); }; });
+        if (open) $('rvOk').onclick = function () { this.disabled = true; solveAlert(a, $('rvNote').value.trim()).then(function () { closeModal(); beep('save'); flash('Solucionado', true); }).catch(failSave); };
+      });
+  }
+
+  // Descarta todas las correcciones y avisos solucionados. Los registros contados no se tocan.
+  function resetReview() {
+    var n = doneRows().length;
+    openModal('<h2 class="bad-t">Volver al conteo original</h2><p>Se descartarán los <b>' + n + '</b> cambios de revisión de este equipo. Los registros contados quedan tal como se hicieron, con las anulaciones y traslados hechos con "Anular" y "Mover". Antes se descarga un respaldo.</p><p>Escribe <b>REINICIAR</b> para confirmar.</p>' +
+      '<input id="rsIn" autocomplete="off"><div class="actions"><button class="ghost" id="rsNo">Cancelar</button><button class="danger" id="rsYes">Reiniciar</button></div>', function () {
+        $('rsIn').focus(); $('rsNo').onclick = closeModal;
+        $('rsYes').onclick = function () {
+          if ($('rsIn').value.trim().toUpperCase() !== 'REINICIAR') return;
+          backup();
+          function clear(map) { var o = {}; Object.keys(map).forEach(function (k) { o[k] = map[k].deshecho ? map[k] : Object.assign({}, map[k], stampOf(map[k]), { deshecho: true }); }); return o; }
+          var a = clear(S.ajustes), b = clear(S.resueltos);
+          Promise.all([kvSet('ajustes', a), kvSet('resueltos', b)]).then(function () { S.ajustes = a; S.resueltos = b; totalsCache = null; closeModal(); afterReview(); flash('Volviste al conteo original', true); }).catch(failSave);
+        };
+      });
   }
   function units(group) { return group.reduce(function (a, e) { return a + e.cantidad; }, 0); }
   function askAssign(key, it, title) {
@@ -665,7 +829,7 @@
   }
   // Muestra todos los que calzan por código, para revisarlos antes de confirmarlos juntos.
   function confirmAll() {
-    var pairs = C.pendingInBsale(S.index, V(), !!S.products).filter(function (r) { return r._sug; }).map(function (r) { return { r: r, group: groupOf(r._key), it: S.bySku[r._sug] }; });
+    var pairs = pendingRows().filter(function (r) { return r._sug; }).map(function (r) { return { r: r, group: groupOf(r._key), it: S.bySku[r._sug] }; });
     if (!pairs.length) return;
     openModal('<h2>¿Confirmar ' + pairs.length + ' productos?</h2><p class="muted">Compara lo que se escribió al contar con el producto de Bsale. Si alguno no corresponde, cancela y usa "Asignar" en ese.</p><ul class="confirm-list">' +
       pairs.map(function (p) { return '<li>"' + esc(p.r['Nota del conteo'] || p.group[0].producto || p.group[0].codigo) + '" ×' + fmt(units(p.group)) + '<br><b>' + esc(p.it.producto + (p.it.variante ? ' — ' + p.it.variante : '')) + '</b></li>'; }).join('') +
@@ -684,26 +848,23 @@
 
   function stamp() { return localStamp(new Date()).replace(/[-: ]/g, '').slice(0, 12); }
 
-  // Archivo para "Toma de inventario" de Bsale: mismas columnas y orden que la plantilla.
+  // Archivo para "Toma de inventario" de Bsale: mismas columnas que la plantilla, solo productos activos.
   function tomaRows() {
     return C.buildToma(S.catalog.items, V(), { soloContados: !$('optAll').checked });
   }
   function checkBeforeToma(next) {
-    if (!S.catalog) { alertBox('Faltan archivos', 'Carga la plantilla de Toma de inventario de Bsale en Configuración.'); return; }
-    if (S.template && S.template.rows.some(function (r) { return !r.skuBsale; })) {
-      alertBox('Carga la plantilla otra vez', 'La plantilla se cargó con una versión anterior de la app, que quitaba los espacios de algunos SKU y Bsale podría no reconocerlos. Cárgala de nuevo en Ajustes; los registros no cambian.'); return;
+    if (!S.catalog) { alertBox('Faltan archivos', 'Carga la lista de productos de Bsale en Ajustes.'); return; }
+    if (!S.base) { alertBox('Falta la lista de productos', 'Para generar el archivo de carga necesito la lista de productos de Bsale. Cárgala en Ajustes.'); return; }
+    if (S.base.tipo === 'plantilla' && S.base.rows.some(function (r) { return !r.skuBsale; })) {
+      alertBox('Carga la lista de productos', 'La plantilla se cargó con una versión anterior de la app, que quitaba los espacios de algunos SKU y Bsale podría no reconocerlos. Carga en Ajustes la lista completa de productos; los registros no cambian.'); return;
     }
-    if (!S.template) { alertBox('Falta la plantilla', 'Para generar el archivo de carga necesito la plantilla de Toma de inventario de Bsale.'); return; }
     var T0 = T().bySku;
     var zeroed = S.catalog.items.filter(function (it) { return !T0[it.sku] && it.stock > 0; });
-    var nf = Object.keys(T().notFound).length;
     var msgs = [];
     if ($('optAll').checked && zeroed.length) msgs.push('<b>' + fmt(zeroed.length) + ' SKU con stock en Bsale no fueron contados</b> y quedarán en <b>0</b> (suman ' + fmt(zeroed.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades). Revisa la hoja "No contados" del informe.');
-    if (nf) msgs.push('Hay <b>' + nf + ' productos no encontrados en Bsale</b>. Se incluyen al final del archivo marcados como "NO ENCONTRADO EN BSALE" (con el código leído como SKU, si hay). Bsale probablemente los rechace: créalos en Bsale o asígnalos a un SKU desde Resumen → Códigos no encontrados.');
-    var conf = C.pendingInBsale(S.index, V(), !!S.products).filter(function (r) { return r._sug && !r._fuera; });
-    if (conf.length) msgs.push('<b class="bad-t">' + fmt(conf.length) + ' productos calzan por código con la plantilla, pero falta confirmarlos</b>. Si descargas ahora, su SKU va con lo contado sin ellos, y esas unidades van aparte, al final. Confírmalos en Resumen → Por activar o crear en Bsale.');
-    var pend = C.pendingInBsale(S.index, V(), !!S.products).filter(function (r) { return r._fuera && r._key.indexOf('sku:') === 0; });
-    if (pend.length) msgs.push('<b class="bad-t">' + fmt(pend.length) + ' productos contados no están en la plantilla cargada</b> (' + fmt(pend.reduce(function (a, r) { return a + r.Unidades; }, 0)) + ' unidades). Van al final del archivo, marcados. Lo mejor es activarlos en Bsale (Resumen → Por activar o crear), descargar otra vez la plantilla, cargarla aquí y recién entonces generar el archivo.');
+    var pend = pendingRows(), alerts = openAlerts().length;
+    if (pend.length) msgs.push('<b class="bad-t">' + fmt(pend.length) + ' productos contados quedan FUERA del archivo</b> (' + fmt(pend.reduce(function (a, r) { return a + r.Unidades; }, 0)) + ' unidades), porque no están activos en Bsale, no existen o falta confirmarlos. Están en Resumen → Por resolver.');
+    if (alerts) msgs.push('Quedan <b>' + fmt(alerts) + ' posibles problemas de conteo</b> por revisar.');
     if (!msgs.length) { next(); return; }
     openModal('<h2>Antes de descargar</h2><p>' + msgs.join('</p><p>') + '</p><div class="actions"><button class="ghost" id="tNo">Volver</button><button class="primary" id="tYes">Descargar igual</button></div>', function () {
       $('tNo').onclick = closeModal; $('tYes').onclick = function () { closeModal(); next(); };
@@ -731,17 +892,24 @@
     });
   }
 
-  // Lista de trabajo para dejar Bsale listo antes de descargar una plantilla nueva.
+  // Lista de trabajo para dejar Bsale listo antes de cargar una lista de productos nueva.
   function exportPending() {
-    var rows = C.pendingInBsale(S.index, V(), !!S.products);
-    if (!rows.length) { alertBox('Nada que descargar', 'Todo lo contado está en la plantilla cargada.'); return; }
+    var rows = pendingRows();
+    if (!rows.length) { alertBox('Nada que descargar', 'Todo lo contado está en la toma de inventario.'); return; }
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet(rows, PEND_COLS), 'Activar o crear');
     XLSX.writeFile(wb, 'Activar_o_crear_en_Bsale_' + stamp() + '.xlsx');
   }
 
+  function exportReview() {
+    var rows = reviewRows(openAlerts(), pendingRows());
+    if (!rows.length) { alertBox('Nada que descargar', 'No queda nada por resolver.'); return; }
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet(rows, REV_COLS), 'Por resolver');
+    XLSX.writeFile(wb, 'Por_resolver_' + stamp() + '.xlsx');
+  }
   function exportAlerts() {
-    var rows = C.countAlerts(V());
+    var rows = openAlerts();
     if (!rows.length) { alertBox('Nada que descargar', 'No se ven posibles problemas de conteo.'); return; }
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet(rows, ALERT_COLS), 'Revisar conteo');
@@ -767,9 +935,10 @@
     XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
     XLSX.utils.book_append_sheet(wb, sheet(C.codeDiffs(S.catalog.items, V()), CODE_COLS), 'Códigos distintos');
-    XLSX.utils.book_append_sheet(wb, sheet(C.pendingInBsale(S.index, V(), !!S.products), PEND_COLS), 'Activar o crear');
-    XLSX.utils.book_append_sheet(wb, sheet(C.countAlerts(V()), ALERT_COLS), 'Revisar conteo');
-    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Sector original', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Cajas', 'Sobres por caja', 'Operación', 'Coincidencia', 'Anula registro', 'Mueve registro', 'Equipo', 'Nota', 'ID']), 'Registro');
+    XLSX.utils.book_append_sheet(wb, sheet(pendingRows(), PEND_COLS), 'Activar o crear');
+    XLSX.utils.book_append_sheet(wb, sheet(openAlerts(), ALERT_COLS), 'Revisar conteo');
+    XLSX.utils.book_append_sheet(wb, sheet(doneRows(), DONE_COLS), 'Correcciones');
+    XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Sector original', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Cantidad contada', 'Corrección', 'Cajas', 'Sobres por caja', 'Operación', 'Coincidencia', 'Anula registro', 'Mueve registro', 'Equipo', 'Nota', 'ID']), 'Registro');
     var devices = {}; S.events.forEach(function (e) { devices[e.equipo || e.deviceId] = true; });
     var info = [
       { 'Dato': 'Generado', 'Valor': localStamp(new Date()) },
@@ -788,9 +957,12 @@
   // ---------- Archivos de Bsale ----------
   function rebuildCatalog() {
     S.learned = {};
-    if (!S.template && !S.stock) { S.catalog = null; S.bySku = {}; S.index = C.buildIndex([]); totalsCache = null; return; }
-    var m = C.mergeCatalog(S.template, S.stock, S.products ? { items: S.products.items, newer: !!S.template && S.products.loadedAt >= S.template.loadedAt } : null);
-    S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], S.products ? S.products.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
+    // La toma de inventario sale de la lista completa (activos con control de stock) o de la plantilla, lo que se haya cargado último.
+    var useList = S.products && (!S.template || S.products.loadedAt >= S.template.loadedAt);
+    S.base = useList ? { tipo: 'lista', rows: C.templateFromProducts(S.products.items) } : S.template ? { tipo: 'plantilla', rows: S.template.rows } : null;
+    if (!S.base && !S.stock) { S.catalog = null; S.bySku = {}; S.index = C.buildIndex([]); totalsCache = null; return; }
+    var m = C.mergeCatalog(S.base, S.stock, S.products);
+    S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.base && S.base.tipo === 'plantilla' ? S.template.warnings : [], S.products ? S.products.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
     S.bySku = {}; S.catalog.items.forEach(function (it) { S.bySku[it.sku] = it; });
     S.index = C.buildIndex(S.catalog.items); totalsCache = null;
     learnCodes();
@@ -801,8 +973,9 @@
   function learnCodes() {
     if (!S.catalog) return;
     var bySku = S.bySku, v = voidedSet();
-    S.events.forEach(function (e) {
-      if (e.type === 'conteo' && e.match === LEARN && e.codigo && e.sku && !v[e.id] && bySku[e.sku] && !S.index.exact[e.codigo]) {
+    C.applyChanges(S.events, S.ajustes).forEach(function (e) {
+      var linked = e.match === LEARN || (e.corregido && e.corregido.sku && !e.original.sku);
+      if (e.type === 'conteo' && linked && e.codigo && e.sku && !v[e.id] && !e.excluido && bySku[e.sku] && !S.index.exact[e.codigo]) {
         S.index.exact[e.codigo] = [bySku[e.sku]]; S.learned[C.norm(e.codigo)] = true; totalsCache = null;
       }
     });
@@ -830,7 +1003,7 @@
         Promise.all([kvSet('template', S.template || null), kvSet('stock', S.stock || null), kvSet('products', S.products || null)]).then(function () {
           rebuildCatalog(); renderCatalogInfo(); renderAll();
           var rec = C.activeEvents(V()).filter(function (e) { return e.sugerido; }).length;
-          if (rec) msgs.push('<b>' + fmt(rec) + ' registros no encontrados</b> calzan por código con un producto. No se cambió nada: revísalos y confírmalos en Resumen → Por activar o crear en Bsale.');
+          if (rec) msgs.push('<b>' + fmt(rec) + ' registros no encontrados</b> calzan por código con un producto. No se cambió nada: revísalos y confírmalos en Resumen → Por resolver.');
           alertBox('Archivos cargados', msgs.join('<br><br>'));
         }).catch(function (err) { alertBox('Error', 'No se pudo guardar: ' + esc(err.message)); });
         return;
@@ -842,8 +1015,7 @@
         if (C.isProductReport(rows)) {
           var pr = C.parseProductRows(rows);
           S.products = { items: pr.items, warnings: pr.warnings, fileName: f.name, loadedAt: now }; changed = true;
-          msgs.push('<b>Lista completa de productos</b> (' + esc(f.name) + '): ' + fmt(pr.items.length) + ' SKU, ' + fmt(pr.items.filter(function (x) { return !x.activo; }).length) + ' inactivos.' +
-            (S.template || S.stock ? '' : '<br><b class="bad-t">Falta cargar la plantilla de Toma de inventario.</b>'));
+          msgs.push('<b>Lista completa de productos</b> (' + esc(f.name) + '): ' + fmt(pr.items.length) + ' SKU, ' + fmt(pr.items.filter(function (x) { return !x.activo; }).length) + ' inactivos. La toma de inventario queda con ' + fmt(C.templateFromProducts(pr.items).length) + ' productos activos con control de stock.');
         } else if (head.indexOf('código de barras') >= 0 || head.indexOf('codigo de barras') >= 0) {
           var p = C.parseBsaleRows(rows);
           S.stock = { meta: p.meta, items: p.items, warnings: p.warnings, fileName: f.name, loadedAt: now }; changed = true;
@@ -862,11 +1034,11 @@
   }
   function renderDevices() {
     var by = {}, v = voidedSet();
-    S.events.forEach(function (e) {
+    V().forEach(function (e) {
       if (e.type !== 'conteo') return;
       var k = e.deviceId || '?';
       var d = by[k] = by[k] || { equipo: e.equipo || '(sin nombre)', n: 0, u: 0, first: e.local, last: e.local };
-      if (!v[e.id]) { d.n++; d.u += e.cantidad; }
+      if (!v[e.id] && !e.excluido) { d.n++; d.u += e.cantidad; }
       if (e.equipo) d.equipo = e.equipo;
       d.last = e.local;
     });
@@ -877,13 +1049,13 @@
   }
   function renderCatalogInfo() {
     var parts = [];
-    parts.push(S.template ? '✔ Plantilla toma de inventario: <b>' + esc(S.template.fileName) + '</b> · ' + fmt(S.template.rows.length) + ' SKU · cargada ' + esc(S.template.loadedAt)
-      : '<span class="bad-t">✘ Falta la plantilla de Toma de inventario (necesaria para el archivo de carga a Bsale)</span>');
+    parts.push(S.products ? '✔ Lista completa de productos: <b>' + esc(S.products.fileName) + '</b> · ' + fmt(S.products.items.length) + ' SKU · cargada ' + esc(S.products.loadedAt)
+      : '<span class="bad-t">✘ Falta la lista completa de productos</span>'); $('btnProductsClear').classList.toggle('hidden', !S.products);
+    if (S.template) parts.push('Plantilla de toma de inventario: ' + esc(S.template.fileName) + ' · ' + fmt(S.template.rows.length) + ' SKU · cargada ' + esc(S.template.loadedAt) + (S.base.tipo === 'lista' ? ' (no se usa: la lista es más nueva)' : ''));
+    if (S.base) parts.push('Archivo final: <b>' + fmt(S.base.rows.length) + ' productos</b>, según la ' + (S.base.tipo === 'lista' ? 'lista completa (activos con control de stock)' : 'plantilla de toma de inventario'));
     parts.push(S.stock ? '✔ Planilla de stock: <b>' + esc(S.stock.fileName) + '</b> · ' + fmt(S.stock.items.length) + ' SKU · ' + fmt(S.stock.items.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades' +
       (S.stock.meta.Sucursal ? ' · ' + esc(S.stock.meta.Sucursal) : '') + (S.stock.meta.Filtros ? ' · Filtro: ' + esc(S.stock.meta.Filtros) : '') + ' · cargada ' + esc(S.stock.loadedAt)
       : 'Planilla de stock: no cargada (opcional).'); $('btnStockClear').classList.toggle('hidden', !S.stock);
-    parts.push(S.products ? '✔ Lista completa de productos: <b>' + esc(S.products.fileName) + '</b> · ' + fmt(S.products.items.length) + ' SKU · cargada ' + esc(S.products.loadedAt)
-      : 'Lista completa de productos: no cargada (recomendada).'); $('btnProductsClear').classList.toggle('hidden', !S.products);
     if (S.catalog) parts.push('Total para buscar: <b>' + fmt(S.catalog.items.length) + ' SKU</b>');
     $('catalogInfo').innerHTML = parts.join('<br>');
     var w = S.catalog ? S.catalog.warnings : [];
@@ -930,7 +1102,7 @@
   }
   function backup() {
     var now = new Date();
-    var data = { app: 'gd-inventario', version: VERSION, exportedAt: now.toISOString(), deviceId: S.deviceId, equipo: S.settings.device, places: S.places, cajas: S.boxes, events: S.events };
+    var data = { app: 'gd-inventario', version: VERSION, exportedAt: now.toISOString(), deviceId: S.deviceId, equipo: S.settings.device, places: S.places, cajas: S.boxes, ajustes: S.ajustes, resueltos: S.resueltos, events: S.events };
     var name = (S.settings.device || 'equipo').replace(/[^\w-]+/g, '_');
     download('Conteo_' + name + '_' + localStamp(now).replace(/[-: ]/g, '').slice(0, 12) + '.json', JSON.stringify(data));
     kvSet('lastBackup', now.toISOString());
@@ -940,7 +1112,7 @@
     var next = function () {
       if (!list.length) {
         $('mergeInfo').innerHTML = msgs.join('<br>'); renderDevices();
-        renderAll();
+        rebuildCatalog(); renderAll();
         alertBox('Conteos importados', msgs.join('<br>') + '<br><br>Registros nuevos en total: <b>' + added + '</b>.');
         $('fileMerge').value = '';
         return;
@@ -959,7 +1131,11 @@
             S.events = merged; totalsCache = null; added += S.events.length - before; learnCodes();
             (d.places || []).forEach(function (p) { if (S.places.indexOf(p) < 0) S.places.push(p); });
             return savePlaces();
-          }).then(function () { return d.cajas ? mergeInBoxes(d.cajas) : null; }).then(allEvents).then(function (saved) {
+          }).then(function () { return d.cajas ? mergeInBoxes(d.cajas) : null; }).then(function () {
+            if (!d.ajustes && !d.resueltos) return null;
+            var a = C.mergeLatest(S.ajustes, d.ajustes), b = C.mergeLatest(S.resueltos, d.resueltos);
+            return Promise.all([kvSet('ajustes', a), kvSet('resueltos', b)]).then(function () { S.ajustes = a; S.resueltos = b; totalsCache = null; });
+          }).then(allEvents).then(function (saved) {
             // Comprobación: cada registro del archivo tiene que haber quedado guardado, sin cambios de cantidad ni SKU.
             var byId = {}; saved.forEach(function (e) { byId[e.id] = e; });
             var wrong = valid.filter(function (e) { var x = byId[e.id]; return !x || x.cantidad !== e.cantidad || x.sku !== e.sku || x.codigo !== e.codigo; }).length;
@@ -1094,7 +1270,7 @@
       var b = e.target.closest('button'); if (!b) return;
       if (b.dataset.del != null) {
         var p = S.places[+b.dataset.del];
-        var n = C.activeEvents(S.events).filter(function (x) { return x.lugar === p; }).length;
+        var n = C.activeEvents(V()).filter(function (x) { return x.lugar === p; }).length;
         openModal('<h2>¿Quitar "' + esc(p) + '"?</h2><p>' + (n ? 'Tiene ' + n + ' registros, que se conservan con ese nombre de lugar. Solo deja de aparecer en la lista.' : 'No tiene registros.') + '</p>' +
           '<div class="actions"><button class="ghost" id="dNo">Cancelar</button><button class="danger" id="dYes">Quitar</button></div>', function () {
             $('dNo').onclick = closeModal;
@@ -1117,11 +1293,13 @@
     };
     document.body.addEventListener('click', function (e) {
       var c = e.target.closest('[data-confirm]'); if (c) { askAssign(c.dataset.confirm, S.bySku[c.dataset.sku], '¿Confirmar?'); return; }
-      var see = e.target.closest('[data-see]'); if (see) { document.querySelector('[data-tab=log]').click(); $('logPlace').value = ''; $('logFilter').value = see.dataset.see; renderLog(); return; }
+      var rv = e.target.closest('[data-review]'); if (rv) { openReview(sumRows[+rv.dataset.review]); return; }
+      var ud = e.target.closest('[data-undo]'); if (ud) { undoDone(sumRows[+ud.dataset.undo]); return; }
+      var fx = e.target.closest('[data-fix]'); if (fx) { openFix(fx.dataset.fix); return; }
       var a = e.target.closest('[data-assign]'); if (a) { assignNotFound(a.dataset.assign); return; }
       var m = e.target.closest('[data-move]'); if (m) { moveEvent(V().filter(function (x) { return x.id === m.dataset.move; })[0]); return; }
       var b = e.target.closest('[data-void]'); if (!b) return;
-      var ev = S.events.filter(function (x) { return x.id === b.dataset.void; })[0];
+      var ev = V().filter(function (x) { return x.id === b.dataset.void; })[0];
       voidEvent(ev);
     });
     $('logPlace').onchange = renderLog; $('logFilter').oninput = renderLog;
@@ -1132,7 +1310,7 @@
     $('fileStock').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
     $('fileProducts').onchange = function () { if (this.files.length) { flash('Leyendo la lista de productos…', true); loadBsaleFiles(this.files); } };
     $('btnProductsClear').onclick = function () { S.products = null; kvSet('products', null).then(function () { rebuildCatalog(); renderAll(); }); };
-    $('btnPending').onclick = exportPending; $('btnConfirmAll').onclick = confirmAll; $('btnAlerts').onclick = exportAlerts;
+    $('btnPending').onclick = exportPending; $('btnConfirmAll').onclick = confirmAll; $('btnAlerts').onclick = exportAlerts; $('btnReview').onclick = exportReview; $('btnConfirmAll2').onclick = confirmAll; $('btnReset').onclick = resetReview;
     $('btnStockClear').onclick = function () { S.stock = null; kvSet('stock', null).then(function () { rebuildCatalog(); renderCatalogInfo(); updateStatus(); }); };
     $('btnPlacesExport').onclick = exportPlaces;
     $('filePlaces').onchange = function () { if (this.files[0]) importPlaces(this.files[0]); this.value = ''; };
@@ -1160,7 +1338,7 @@
           $('wYes').onclick = function () {
             if ($('wIn').value.trim().toUpperCase() !== 'BORRAR') return;
             backup();
-            clearEvents().then(function () { S.events = []; totalsCache = null; closeModal(); renderAll(); flash('Registro borrado', false); });
+            Promise.all([clearEvents(), kvSet('ajustes', {}), kvSet('resueltos', {})]).then(function () { S.events = []; S.ajustes = {}; S.resueltos = {}; totalsCache = null; closeModal(); renderAll(); flash('Registro borrado', false); });
           };
         });
     };
@@ -1187,9 +1365,9 @@
     $('versionInfo').textContent = 'Versión ' + VERSION + ' · Los datos se guardan solo en este equipo.';
     openDB().then(function (d) {
       db = d;
-      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock'), kvGet('boxes'), kvGet('products')]);
+      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock'), kvGet('boxes'), kvGet('products'), kvGet('ajustes'), kvGet('resueltos')]);
     }).then(function (r) {
-      S.template = r[0] || null; S.stock = r[6] || null; S.boxes = r[7] || {}; S.products = r[8] || null; rebuildCatalog();
+      S.template = r[0] || null; S.stock = r[6] || null; S.boxes = r[7] || {}; S.products = r[8] || null; S.ajustes = r[9] || {}; S.resueltos = r[10] || {}; rebuildCatalog();
       S.places = r[1] || []; S.place = r[2] || '';
       if (S.place && S.places.indexOf(S.place) < 0) S.place = '';
       if (r[3]) Object.keys(r[3]).forEach(function (k) { S.settings[k] = r[3][k]; });

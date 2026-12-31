@@ -206,3 +206,7 @@ form.inline { display: flex; gap: 8px; }
 #logTable .row-actions { flex-direction: row; margin-top: 6px; }
 .confirm-list { list-style: none; padding: 0; margin: 10px 0; max-height: 50vh; overflow-y: auto; }
 .confirm-list li { padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.fix-t { color: var(--acc); }
+.rev-li { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.rev-li button { flex: none; }
+#reviewLeft { font-size: 20px; }
