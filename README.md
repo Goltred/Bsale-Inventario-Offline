@@ -38,9 +38,10 @@ Después de abrirla una vez, funciona sin conexión.
 7. **Resumen → Por resolver:** todo lo pendiente en una sola lista. La meta es llegar a 0.
    - **Problemas de conteo** (lecturas muy seguidas, cantidades repetidas o muy altas, dos equipos con el mismo total): se revisan, se corrige el registro o se marcan como solucionados.
    - **Productos por activar, crear o confirmar:** se cierran al cargar una lista de productos nueva.
+   - "Podría existir" marca los códigos que no están en Bsale cuando hay productos con un nombre parecido, activos o inactivos, para no crear duplicados. Se elige uno de la lista o se sigue buscando.
    - Las correcciones se guardan aparte de los registros. En "Ya resueltos y corregidos" se deshacen una a una, o todas con "Volver al conteo original".
    - "Descargar para Bsale" genera el archivo de carga (SKU, Variante, Cantidad, Serie) solo con productos activos con control de stock, y antes avisa cuánto queda fuera.
-8. **Resumen → "Código leído distinto al de Bsale":** productos contados cuyo código no es el SKU que está en Bsale, para corregirlos allá. Se descarga en Excel. Carga primero el conteo en Bsale y cambia los SKU después.
+8. **Resumen → "Código leído distinto al de Bsale":** en cada producto se elige "Usar el código de Bsale" en esos registros o "Lo cambiaré en Bsale". Lo segundo queda pendiente hasta cargar una lista de productos con el código nuevo. Las cantidades no cambian. La lista se descarga en Excel.
 9. La app no corrige nada sola. Los "no encontrados" cuyo código calza con un producto se marcan, y una persona los confirma.
 
 ## Archivos

@@ -214,6 +214,60 @@
   }
 
 
+  /* Productos con un nombre parecido a lo que se anotó al contar, aunque el código no calce. Compara palabra por palabra
+     (sin tildes, plurales ni orden, y con una letra de diferencia); las palabras poco comunes pesan más.
+     Es solo una sugerencia: devuelve [{ it, puntaje }] del más parecido al menos parecido, con puntaje de 0 a 1. */
+  var SKIP = {}, SAME = { chica: 'pequena', chico: 'pequena', pequeno: 'pequena', booster: 'sobre', lata: 'tin', caja: 'box', display: 'box', scatter: 'dispersion', dado: '', dados: '', bolsas: 'bolsa', deck: 'mazo', baraja: 'mazo' };
+  'de del la las el los y e o a en con para por the of and to for pack unidades unidad caras cara juego codigo distinto'.split(' ').forEach(function (w) { SKIP[w] = true; });
+  function nameWords(t) {
+    var out = [];
+    fold(t).replace(/[^a-z0-9%]+/g, ' ').split(' ').forEach(function (w) {
+      if (!w || SKIP[w]) return;
+      if (SAME[w] != null) w = SAME[w]; else if (w.length > 4 && /s$/.test(w)) w = w.slice(0, -1);
+      if (SAME[w] != null) w = SAME[w];
+      if (w && out.indexOf(w) < 0) out.push(w);
+    });
+    return out;
+  }
+  function near(a, b) { // iguales salvo una letra cambiada, de más o de menos
+    if (Math.abs(a.length - b.length) > 1) return false;
+    var i = 0, x = a.length, y = b.length;
+    while (i < x && i < y && a[i] === b[i]) i++;
+    while (x > i && y > i && a[x - 1] === b[y - 1]) { x--; y--; }
+    return x - i <= 1 && y - i <= 1;
+  }
+  function similarItems(index, text, limit) {
+    var N = index.names;
+    if (!N) { // se prepara una sola vez por catálogo
+      N = index.names = { at: {}, words: [], size: [], cache: {} };
+      index.items.forEach(function (it, i) {
+        var ws = nameWords(it.producto + ' ' + it.variante);
+        ws.forEach(function (w) { if (!Object.prototype.hasOwnProperty.call(N.at, w)) { N.at[w] = []; N.words.push(w); } N.at[w].push(i); });
+        N.size[i] = ws;
+        nameWords((it.tipo || '') + ' ' + (it.marca || '')).forEach(function (w) { if (ws.indexOf(w) < 0) { if (!Object.prototype.hasOwnProperty.call(N.at, w)) { N.at[w] = []; N.words.push(w); } N.at[w].push(i); } });
+      });
+    }
+    function weight(w) { return Math.log(1 + index.items.length / (Object.prototype.hasOwnProperty.call(N.at, w) ? N.at[w].length : 1)); }
+    if (!Object.prototype.hasOwnProperty.call(N.cache, text)) {
+      var q = nameWords(text), total = 0, score = {};
+      for (var j = 0; j + 1 < q.length; j++) if (Object.prototype.hasOwnProperty.call(N.at, q[j] + q[j + 1])) q.splice(j, 2, q[j] + q[j + 1]); // "ultra prisma" = "ultraprisma"
+      q.forEach(function (w) {
+        var hits = {}, wt = weight(w);
+        if (Object.prototype.hasOwnProperty.call(N.at, w)) N.at[w].forEach(function (i) { hits[i] = 1; });
+        if (w.length >= 5 && !/\d/.test(w)) { if (!Object.keys(hits).length) wt = 0; N.words.forEach(function (x) { if (x.length >= 4 && !/\d/.test(x) && x !== w && near(w, x)) { if (!N.at[w]) wt = Math.max(wt, weight(x)); N.at[x].forEach(function (i) { hits[i] = hits[i] || 0.9; }); } }); wt = wt || weight(w) / 2; }
+        else if (!Object.keys(hits).length) wt = wt / 2; // palabra que no está en ningún producto: pesa menos
+        total += wt;
+        Object.keys(hits).forEach(function (i) { score[i] = (score[i] || 0) + wt * hits[i]; });
+      });
+      N.cache[text] = Object.keys(score).filter(function (i) { return score[i] / total >= 0.5; }).map(function (i) {
+        var size = N.size[i].reduce(function (n, w) { return n + weight(w); }, 0);
+        return { it: index.items[i], puntaje: 0.7 * score[i] / total + 0.3 * Math.min(1, score[i] / size) };
+      }).sort(function (a, b) { return b.puntaje - a.puntaje || (a.it.soloLista ? 1 : 0) - (b.it.soloLista ? 1 : 0); }).slice(0, 12);
+    }
+    return N.cache[text].slice(0, limit || 5);
+  }
+
+
   // Quita el formato ="..." que usa Bsale para que Excel no cambie los códigos.
   function unquote(v) {
     var t = cellText(v);
@@ -299,7 +353,7 @@
   /* Productos contados que no están en la plantilla cargada: qué hay que activar, crear o revisar en Bsale
      antes de descargar una plantilla nueva. "events" es la vista de resolveEvents. */
   function pendingInBsale(index, events, hasList) {
-    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ELEGIR VERSIÓN', 'REVISAR', 'ACTIVAR', 'BUSCAR O CREAR', 'LISTA NUEVA'];
+    var bySku = {}, groups = {}, order = ['CONFIRMAR', 'ELEGIR VERSIÓN', 'REVISAR', 'ACTIVAR', 'PODRÍA EXISTIR', 'BUSCAR O CREAR', 'LISTA NUEVA'];
     index.items.forEach(function (it) { bySku[it.sku] = it; });
     activeEvents(events).forEach(function (e) {
       var it = e.sku ? bySku[e.sku] : null;
@@ -314,8 +368,15 @@
     function names(list) {
       return list.slice(0, 3).map(function (x) { return x.producto + (x.variante ? ' ' + x.variante : '') + ' (SKU ' + skuOut(x) + (x.soloLista ? ', ' + listState(x).toLowerCase() : '') + ')'; }).join(' | ') + (list.length > 3 ? ' | y otros' : '');
     }
+    function byName(texts) { // junta los parecidos de todo lo que se anotó, del mejor al peor
+      var best = {}, list = [];
+      texts.forEach(function (t) { similarItems(index, t, 6).forEach(function (x) { if (!best[x.it.sku]) { best[x.it.sku] = x; list.push(x); } else if (x.puntaje > best[x.it.sku].puntaje) list[list.indexOf(best[x.it.sku])] = best[x.it.sku] = x; }); });
+      list.sort(function (a, b) { return b.puntaje - a.puntaje; });
+      var out = list.slice(0, 5).map(function (x) { return x.it; }); out.top = list.length ? list[0].puntaje : 0;
+      return out;
+    }
     return Object.keys(groups).map(function (k) {
-      var g = groups[k], it = g.it, que, estado, sug = '';
+      var g = groups[k], it = g.it, que, estado, sug = '', cand = [];
       if (!it && !g.sug && !g.e.sku && g.e.codigo) { var known = lookup(index, g.e.codigo); if (known.kind === 'exact') g.sug = known.item; }
       if (!it && g.sug) { // calza por código, falta que alguien lo confirme
         it = g.sug; estado = listState(it);
@@ -330,17 +391,20 @@
         if (que === 'LISTA NUEVA') sug = 'Ya está activo: carga una lista de productos nueva';
       } else if (g.e.sku) {
         que = 'REVISAR'; estado = hasList ? 'El SKU ya no existe' : 'No está en el archivo de Bsale';
-        var same = searchText(index, g.e.producto + ' ' + (g.e.variante || ''), 4);
-        if (same.length) sug = 'Podría ser: ' + names(same);
+        cand = byName([g.e.producto + ' ' + (g.e.variante || '')]);
+        if (cand.length) sug = 'Podría ser: ' + names(cand);
       } else {
         var r = g.e.codigo ? lookup(index, g.e.codigo) : { kind: 'notfound', options: [] };
         var multi = r.kind === 'choose' && r.reason !== 'parcial' && r.options.length > 1;
-        que = multi ? 'ELEGIR VERSIÓN' : 'BUSCAR O CREAR'; estado = multi ? 'El código tiene varias versiones' : 'El código no está en Bsale';
-        var opts = r.options.length ? r.options : g.notas.length ? searchText(index, g.notas[g.notas.length - 1], 4) : [];
-        if (opts.length) sug = (multi ? '' : 'Antes de crear, revisa si es: ') + names(opts);
+        var alike = byName(g.notas);
+        que = multi ? 'ELEGIR VERSIÓN' : alike.length && alike.top >= 0.6 ? 'PODRÍA EXISTIR' : 'BUSCAR O CREAR'; estado = multi ? 'El código tiene varias versiones' : 'El código no está en Bsale';
+        // Primero los que se parecen por nombre; después los que comparten código.
+        cand = multi ? alike.filter(function (x) { return r.options.indexOf(x) >= 0; }) : alike;
+        cand = uniq(cand.concat(r.options)).slice(0, 8);
+        if (cand.length) sug = (multi ? '' : 'Antes de crear, revisa si es: ') + names(cand);
       }
       return { 'Qué hacer': que, 'SKU en Bsale': it ? skuOut(it) : g.e.sku || '', 'Código leído': g.codigos.join(', '), 'Producto': it ? it.producto : g.e.sku ? g.e.producto : g.notas.join(' | '),
-        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _ids: g.ids, _sug: g.sug ? g.sug.sku : '' };
+        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _ids: g.ids, _sug: g.sug ? g.sug.sku : '', _cand: cand.map(function (x) { return x.sku; }) };
     }).sort(function (a, b) { return order.indexOf(a['Qué hacer']) - order.indexOf(b['Qué hacer']) || (a.Producto < b.Producto ? -1 : a.Producto > b.Producto ? 1 : 0); });
   }
 
@@ -417,6 +481,7 @@
       if (!c || c.deshecho) return e;
       var o = Object.assign({}, e, { corregido: c, original: { cantidad: e.cantidad, sku: e.sku, codigo: e.codigo, producto: e.producto, variante: e.variante, nota: e.nota, lugar: e.lugar } });
       if (c.cantidad != null) { o.cantidad = c.cantidad; o.operacion = c.operacion || ''; delete o.cajas; delete o.sobresPorCaja; }
+      if (c.codigo) o.codigo = c.codigo; // se usa el código de Bsale en vez del leído
       if (c.sku) { o.sku = c.sku; o.barcode = c.barcode; o.producto = c.producto; o.variante = c.variante; }
       if (c.lugar && !(lastMove[e.id] > c.ts)) { o.lugar = c.lugar; o.lugarFijo = true; }
       if (c.excluir) o.excluido = true;
@@ -455,10 +520,10 @@
       var r = rows[k];
       if (!r) {
         r = rows[k] = { sku: e.sku, codigo: code, producto: it ? it.producto : e.producto, variante: (it ? it.variante : e.variante) || '',
-          tipo: code === bc ? 'barras' : code === base(e.sku) ? 'variante' : 'distinto', unidades: 0, registros: 0, sectores: [], equipos: [], avisos: [] };
+          tipo: code === bc ? 'barras' : code === base(e.sku) ? 'variante' : 'distinto', unidades: 0, registros: 0, sectores: [], equipos: [], avisos: [], ids: [], asignado: true };
         (skusOf[code] = skusOf[code] || []).push(e.sku); (codesOf[e.sku] = codesOf[e.sku] || []).push(code);
       }
-      r.unidades += e.cantidad; r.registros++;
+      r.unidades += e.cantidad; r.registros++; r.ids.push(e.id); if (!(e.corregido && e.corregido.sku)) r.asignado = false;
       if (r.sectores.indexOf(e.lugar) < 0) r.sectores.push(e.lugar);
       if (e.equipo && r.equipos.indexOf(e.equipo) < 0) r.equipos.push(e.equipo);
     });
@@ -470,10 +535,15 @@
         if (skusOf[r.codigo].length > 1) r.avisos.push('El mismo código se usó en ' + skusOf[r.codigo].length + ' SKU');
         if (codesOf[r.sku].length > 1) r.avisos.push('Este SKU se leyó con ' + codesOf[r.sku].length + ' códigos distintos');
       }
+      r.riesgo = r.avisos.some(function (a) { return !/códigos distintos$/.test(a); });
+      if (r.tipo === 'distinto' && !r.riesgo) {
+        if (r.codigo.replace(/^0+/, '') === r.sku.replace(/^0+/, '')) r.avisos.push('Solo cambian los ceros al inicio');
+        else if (r.sku.indexOf(r.codigo) >= 0) r.avisos.push('El SKU de Bsale une dos códigos y se leyó uno');
+      }
       return r;
     }).sort(function (a, b) { return order[a.tipo] - order[b.tipo] || (a.producto < b.producto ? -1 : a.producto > b.producto ? 1 : 0); }).map(function (r) {
       return { 'SKU en Bsale': bySku[r.sku] ? skuOut(bySku[r.sku]) : r.sku, 'Código leído': r.codigo, 'Producto': r.producto, 'Variante': r.variante, 'Unidades': r.unidades, 'Registros': r.registros,
-        'Diferencia de código': DIF[r.tipo], 'Revisar': r.avisos.join('. '), 'Sectores': r.sectores.join(', '), 'Equipos': r.equipos.join(', '), _tipo: r.tipo };
+        'Diferencia de código': DIF[r.tipo], 'Revisar': r.avisos.join('. '), 'Sectores': r.sectores.join(', '), 'Equipos': r.equipos.join(', '), _tipo: r.tipo, _ids: r.ids, _asignado: r.asignado, _sku: r.sku, _code: r.codigo, _riesgo: r.riesgo, _otro: bySku[r.codigo] ? r.codigo : '', _toma: !!bySku[r.sku] && !bySku[r.sku].soloLista };
     });
   }
 
@@ -613,7 +683,7 @@
     return { resumen: resumen.concat(fueraCatalogo), subir: subir, noContados: noContados, noEncontrados: noEncontrados, registro: registro, lugares: placeNames };
   }
 
-  var api = { applyChanges: applyChanges, mergeLatest: mergeLatest, isSolved: isSolved, templateFromProducts: templateFromProducts, countAlerts: countAlerts, skuOut: skuOut, isProductReport: isProductReport, parseProductRows: parseProductRows, resolveEvents: resolveEvents, pendingInBsale: pendingInBsale, listState: listState, movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
+  var api = { similarItems: similarItems, applyChanges: applyChanges, mergeLatest: mergeLatest, isSolved: isSolved, templateFromProducts: templateFromProducts, countAlerts: countAlerts, skuOut: skuOut, isProductReport: isProductReport, parseProductRows: parseProductRows, resolveEvents: resolveEvents, pendingInBsale: pendingInBsale, listState: listState, movedPlaces: movedPlaces, codeDiffs: codeDiffs, knownNotFound: knownNotFound, parseQty: parseQty, mergeBoxes: mergeBoxes, nfKey: nfKey, unquote: unquote, parseTemplateRows: parseTemplateRows, mergeCatalog: mergeCatalog, buildToma: buildToma, norm: norm, base: base, cellText: cellText, parseBsaleRows: parseBsaleRows, buildIndex: buildIndex,
     lookup: lookup, searchText: searchText, activeEvents: activeEvents, totals: totals, mergeEvents: mergeEvents, buildReport: buildReport, fold: fold };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Core = api;
 })(this);

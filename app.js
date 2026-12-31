@@ -543,6 +543,7 @@
     if (e.excluido) return ' · <b class="fix-t">NO SE CUENTA (revisión)</b>';
     var o = e.original, w = [];
     if (o.cantidad !== e.cantidad) w.push('contado: ' + fmt(o.cantidad));
+    if (e.corregido.codigo) w.push('leído: ' + o.codigo);
     if (o.sku !== e.sku) w.push('leído como: ' + (o.producto || o.nota || o.codigo));
     return ' · <b class="fix-t">CORREGIDO' + (w.length ? ' (' + esc(w.join(', ')) + ')' : '') + '</b>';
   }
@@ -587,38 +588,55 @@
   var sumRows = []; // filas que se ven en la tabla de Resumen, para los botones
   function openAlerts() { return C.countAlerts(V()).filter(function (r) { return !C.isSolved(r, S.resueltos); }); }
   function pendingRows() { return C.pendingInBsale(S.index, V(), !!S.products); }
+  // Productos cuyo código leído no es el de Bsale. Se resuelven usando el código de Bsale en esos registros, o cambiándolo en Bsale.
+  var MARK = 'Cambiar código en Bsale';
+  function markKey(r) { return 'codigo|' + r._sku + '|' + r._code; }
+  function isMarked(r) { var m = S.resueltos[markKey(r)]; return !!m && !m.deshecho; }
+  function codeRows() {
+    return C.codeDiffs(S.catalog.items, V()).map(function (r) { r.Estado = r._tipo !== 'distinto' ? '' : isMarked(r) ? 'Se cambiará en Bsale' : r._asignado ? 'Asignado en la revisión' : 'Por resolver'; return r; });
+  }
+  function openCodes() { return codeRows().filter(function (r) { return r._tipo === 'distinto' && r._toma && (!r._asignado || isMarked(r)); }); } // no repite los que ya salen por activar, ni los que alguien ya asignó en la revisión
   // Todo lo que falta resolver, en una sola lista.
-  function reviewRows(alerts, pend) {
+  function reviewRows(alerts, pend, codes) {
     return alerts.map(function (r) {
       return { 'Qué hacer': 'REVISAR CONTEO: ' + r['Qué revisar'], 'Producto': r.Producto + (r.Variante ? ' — ' + r.Variante : ''), 'Detalle': r.Cantidades + ' · ' + r.Desde + (r.Hasta !== r.Desde ? ' a ' + r.Hasta.slice(11) : ''), 'Unidades': r.Unidades, 'SKU': r.SKU, 'Sector': r.Sector, 'Equipos': r.Equipos, _alert: r };
     }).concat(pend.map(function (r) {
       return { 'Qué hacer': r['Qué hacer'], 'Producto': r.Producto + (r.Variante ? ' — ' + r.Variante : ''), 'Detalle': [r['Estado en Bsale'], r.Sugerencia, r['Nota del conteo'] ? 'Anotado: ' + r['Nota del conteo'] : ''].filter(Boolean).join('. '), 'Unidades': r.Unidades, 'SKU': r['SKU en Bsale'] || r['Código leído'], 'Sector': r.Sectores, 'Equipos': r.Equipos, _pend: r };
+    })).concat(codes.map(function (r) {
+      return { 'Qué hacer': isMarked(r) ? 'CAMBIAR CÓDIGO EN BSALE' : 'CÓDIGO DISTINTO', 'Producto': r.Producto + (r.Variante ? ' — ' + r.Variante : ''), 'Detalle': 'Leído ' + r['Código leído'] + (r.Revisar ? '. ' + r.Revisar : ''), 'Unidades': r.Unidades, 'SKU': r['SKU en Bsale'], 'Sector': r.Sectores, 'Equipos': r.Equipos, _codeRow: r };
     }));
   }
   function doneRows() {
-    var out = [], byId = {};
+    var out = [], byId = {}, codeFix = {};
     V().forEach(function (e) { byId[e.id] = e; });
     Object.keys(S.ajustes).forEach(function (id) {
       var c = S.ajustes[id], e = byId[id]; if (c.deshecho || !e || !e.original) return;
       var o = e.original;
+      if (c.codigo && c.cantidad == null && !c.sku && !c.lugar && !c.excluir) { // solo cambió el código: una línea por producto
+        var k = e.sku + '|' + o.codigo, g = codeFix[k];
+        if (!g) { g = codeFix[k] = { 'Tipo': 'Código de Bsale', 'Producto': e.producto, 'Antes': 'Leído ' + o.codigo, 'Ahora': 'SKU ' + e.sku, 'Nota': '', 'Equipo': c.equipo || '', 'Fecha': c.local, _undoIds: [], _ts: c.ts }; out.push(g); }
+        g._undoIds.push(id); g.Nota = g._undoIds.length + (g._undoIds.length === 1 ? ' registro' : ' registros'); return;
+      }
       out.push({ 'Tipo': 'Corrección', 'Producto': e.producto || e.nota || e.codigo, 'Antes': '×' + o.cantidad + ' · ' + o.lugar + ' · ' + (o.sku || o.nota || o.codigo), 'Ahora': e.excluido ? 'No se cuenta' : '×' + e.cantidad + ' · ' + placeOf(e) + ' · ' + (e.sku || e.nota || e.codigo),
         'Nota': c.nota || '', 'Equipo': c.equipo || '', 'Fecha': c.local, _undo: id, _ts: c.ts });
     });
     Object.keys(S.resueltos).forEach(function (k) {
       var x = S.resueltos[k]; if (x.deshecho) return;
+      if (x.que === MARK) { out.push({ 'Tipo': 'Marcado para cambiar en Bsale', 'Producto': x.producto, 'Antes': x.detalle, 'Ahora': 'Pendiente en Bsale', 'Nota': x.nota || '', 'Equipo': x.equipo || '', 'Fecha': x.local, _reopen: k, _mark: true, _ts: x.ts }); return; }
       out.push({ 'Tipo': 'Aviso solucionado', 'Producto': x.producto, 'Antes': x.que + ' (' + x.detalle + ')', 'Ahora': 'Solucionado', 'Nota': x.nota || '', 'Equipo': x.equipo || '', 'Fecha': x.local, _reopen: k, _ts: x.ts });
     });
     return out.sort(function (a, b) { return a._ts < b._ts ? 1 : -1; });
   }
   function rowButtons(r) {
     var i = sumRows.indexOf(r), p = r._pend || (r._key != null ? r : null), h = '';
-    if (r._undo || r._reopen) return '<button class="small" data-undo="' + i + '">Deshacer</button>';
+    if (r._codeRow || r._code) { var cr = r._codeRow || r; return cr._tipo === 'distinto' ? '<span class="row-actions"><button class="small' + (isMarked(cr) ? '' : ' primary') + '" data-code="' + i + '">' + (isMarked(cr) ? 'Ver' : 'Resolver') + '</button></span>' : ''; }
+    if (r._undo || r._undoIds || r._reopen) return '<button class="small" data-undo="' + i + '">Deshacer</button>';
     if (p && p._sug) h += '<button class="small primary" data-confirm="' + esc(p._key) + '" data-sku="' + esc(p._sug) + '">Confirmar</button>';
     if (p && (!p._ids || p['Qué hacer'] !== 'ACTIVAR' || p._sug)) h += '<button class="small" data-assign="' + esc(p._key) + '">Asignar</button>';
     if (r._ids || r._alert || r._pend) h += '<button class="small' + (p ? '' : ' primary') + '" data-review="' + i + '">Revisar</button>';
     return '<span class="row-actions">' + h + '</span>';
   }
-  var CODE_COLS = ['SKU en Bsale', 'Código leído', 'Producto', 'Variante', 'Unidades', 'Registros', 'Diferencia de código', 'Revisar', 'Sectores', 'Equipos'];
+  var CODE_COLS = ['SKU en Bsale', 'Código leído', 'Producto', 'Variante', 'Unidades', 'Registros', 'Diferencia de código', 'Estado', 'Revisar', 'Sectores', 'Equipos'];
   function renderSummary() {
     if (!S.catalog) { $('sumCards').innerHTML = '<p class="muted">Carga la planilla para ver el resumen.</p>'; $('sumTable').innerHTML = ''; return; }
     var rep = C.buildReport(S.catalog.items, V(), S.places, {});
@@ -627,11 +645,11 @@
     var unitsC = counted.reduce(function (a, r) { return a + r.Contado; }, 0);
     var unitsB = S.stock ? fmt(S.catalog.items.reduce(function (a, it) { return a + (it.stock || 0); }, 0)) : '—';
     var nf = rep.noEncontrados.reduce(function (a, r) { return a + r.Cantidad; }, 0);
-    var pend = pendingRows(), alerts = openAlerts();
+    var pend = pendingRows(), alerts = openAlerts(), codes = openCodes();
     var cards = [
-      ['Por resolver', fmt(pend.length + alerts.length)],
+      ['Por resolver', fmt(pend.length + alerts.length + codes.length)],
       ['SKU en la toma de inventario', fmt(inTemplate())], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
-      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', unitsB], ['Unidades no encontradas', fmt(nf)], ['Productos por activar, crear o revisar', fmt(pend.length)], ['Posibles problemas de conteo', fmt(alerts.length)]
+      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', unitsB], ['Unidades no encontradas', fmt(nf)], ['Productos por activar, crear o revisar', fmt(pend.length)], ['Posibles problemas de conteo', fmt(alerts.length)], ['Códigos leídos distintos', fmt(codes.length)]
     ].filter(function (c) { return S.stock || ['Sin contar con stock en Bsale', 'SKU con diferencia', 'Unidades en Bsale'].indexOf(c[0]) < 0; });
     $('sumCards').innerHTML = cards.map(function (c) { return '<div class="card"><div class="card-n">' + c[1] + '</div><div class="card-l">' + c[0] + '</div></div>'; }).join('');
 
@@ -642,11 +660,14 @@
     $('reviewBox').classList.toggle('hidden', mode !== 'review'); $('doneBox').classList.toggle('hidden', mode !== 'done');
     var done = mode === 'review' || mode === 'done' ? doneRows() : [];
     if (mode === 'review') {
-      rows = reviewRows(alerts, pend); cols = [''].concat(REV_COLS);
+      rows = reviewRows(alerts, pend, codes); cols = [''].concat(REV_COLS);
       $('reviewLeft').textContent = rows.length ? 'Quedan ' + fmt(rows.length) + ' por resolver' : 'Todo resuelto: 0 por resolver';
       var cnt = {}; pend.forEach(function (r) { cnt[r['Qué hacer']] = (cnt[r['Qué hacer']] || 0) + 1; });
-      $('reviewInfo').textContent = ['Conteo por revisar: ' + alerts.length].concat(Object.keys(cnt).map(function (k) { return k.charAt(0) + k.slice(1).toLowerCase() + ': ' + cnt[k]; })).join(' · ') +
-        ' — Ya hechos: ' + fmt(done.length);
+      var toChange = codes.filter(isMarked).length;
+      if (codes.length > toChange) cnt['CÓDIGO DISTINTO'] = codes.length - toChange;
+      if (toChange) cnt['CAMBIAR CÓDIGO EN BSALE'] = toChange;
+      $('reviewInfo').textContent = ['Conteo por revisar: ' + alerts.length].concat(Object.keys(cnt).map(function (k) { return k.charAt(0) + k.slice(1).toLowerCase().replace('bsale', 'Bsale') + ': ' + cnt[k]; })).join(' · ') +
+        ' — Ya hechos: ' + fmt(done.filter(function (r) { return !r._mark; }).length);
       var sug = pend.filter(function (r) { return r._sug; }).length;
       $('btnConfirmAll2').classList.toggle('hidden', !sug); $('btnConfirmAll2').textContent = 'Confirmar los ' + sug + ' que calzan por código';
       $('reviewWarn').classList.toggle('hidden', !!S.products);
@@ -662,7 +683,7 @@
       $('btnConfirmAll').classList.toggle('hidden', !sg); $('btnConfirmAll').textContent = 'Confirmar los ' + sg + ' que calzan por código';
       $('pendWarn').classList.toggle('hidden', !!S.products);
     } else if (mode === 'codes') {
-      rows = C.codeDiffs(S.catalog.items, V()); cols = CODE_COLS;
+      rows = codeRows(); cols = [''].concat(CODE_COLS);
       var dist = rows.filter(function (r) { return r._tipo === 'distinto'; }), skus = {};
       dist.forEach(function (r) { skus[r['SKU en Bsale']] = true; });
       var np = Object.keys(skus).length;
@@ -709,11 +730,41 @@
     });
     return kvSet('ajustes', next).then(function () { S.ajustes = next; totalsCache = null; setSaved(true, 'Corregido ' + localStamp(new Date()).slice(11)); afterReview(); });
   }
+  function saveMark(r, on) {
+    var k = markKey(r), next = Object.assign({}, S.resueltos);
+    next[k] = Object.assign({ que: MARK, ids: [], producto: r.Producto, detalle: 'SKU ' + r['SKU en Bsale'] + ', leído ' + r._code }, on ? {} : { deshecho: true }, stampOf(next[k]));
+    return kvSet('resueltos', next).then(function () { S.resueltos = next; renderTab(currentTab); });
+  }
+  // Decide qué hacer cuando el código leído no es el de Bsale. El producto y las cantidades no cambian, salvo que se elija el otro producto.
+  function openCode(r) {
+    r = r._codeRow || r;
+    var ids = r._ids, marked = isMarked(r), other = r._otro ? S.bySku[r._otro] : null;
+    var list = V().filter(function (e) { return ids.indexOf(e.id) >= 0; });
+    openModal('<h2>Código distinto</h2><p><b>' + esc(r.Producto) + '</b>' + (r.Variante ? ' — ' + esc(r.Variante) : '') + '</p>' +
+      '<div class="item-card"><div class="item-codes">En Bsale <b>' + esc(r['SKU en Bsale']) + '</b></div><div class="item-codes">Leído <b>' + esc(r._code) + '</b></div></div>' +
+      (r.Revisar ? '<p' + (r._riesgo ? ' class="bad-t"' : ' class="muted"') + '>' + esc(r.Revisar) + '.</p>' : '') +
+      '<p class="muted">' + (marked ? 'Está marcado para cambiarlo en Bsale. Se cierra al cargar una lista de productos con el código nuevo.' : 'Las ' + fmt(r.Unidades) + ' unidades ya suman a este producto. Elige qué código queda.') + '</p>' +
+      (other ? '<p>El código leído es de este otro producto:</p>' + itemCard(other, '') + '<button id="cdOther">Los registros son de este otro producto</button>' : '') +
+      '<div class="btn-col"><button' + (r._riesgo ? '' : ' class="primary"') + ' id="cdUse">Usar el código de Bsale en ' + (ids.length === 1 ? 'este registro' : 'estos ' + ids.length + ' registros') + '</button>' +
+      (other && !marked ? '' : '<button id="cdMark">' + (marked ? 'Ya no lo cambiaré en Bsale' : 'Lo cambiaré en Bsale') + '</button>') + '</div><ul class="confirm-list">' +
+      list.map(function (e) { return '<li class="rev-li"><span><b>×' + fmt(e.cantidad) + '</b> · ' + esc(placeOf(e)) + ' · ' + esc(e.local) + '<br><small class="muted">' + esc(e.equipo || '') + ' · ' + esc(e.match) + '</small></span><button class="small" data-fixin="' + e.id + '">Corregir</button></li>'; }).join('') +
+      '</ul><div class="actions"><button class="ghost" id="cdNo">Cerrar</button></div>', function (card) {
+        card.setAttribute('tabindex', '-1'); card.focus();
+        $('cdNo').onclick = closeModal;
+        card.querySelectorAll('[data-fixin]').forEach(function (b) { b.onclick = function () { closeModal(); openFix(b.dataset.fixin); }; });
+        $('cdUse').onclick = function () {
+          this.disabled = true;
+          saveChanges(ids.map(function (id) { return { id: id, campos: { codigo: r._sku } }; }), true).then(function () { closeModal(); beep('save'); flash('Queda con el código de Bsale', true); }).catch(failSave);
+        };
+        if ($('cdMark')) $('cdMark').onclick = function () { this.disabled = true; saveMark(r, !marked).then(function () { closeModal(); flash(marked ? 'Marca quitada' : 'Marcado para cambiar en Bsale', true); }).catch(failSave); };
+        if (other) $('cdOther').onclick = function () { this.disabled = true; saveAssign([{ group: list, it: other }], 'Asignado a ' + other.sku); };
+      });
+  }
   function productFields(it) { return { sku: it.sku, barcode: it.barcode, producto: it.producto, variante: it.variante }; }
   function failSave(err) { setSaved(false); beep('error'); alertBox('No se pudo guardar', esc(err.message)); }
   function saveAssign(pairs, okText) {
     var list = [];
-    pairs.forEach(function (p) { p.group.forEach(function (e) { list.push({ id: e.id, campos: productFields(p.it) }); }); });
+    pairs.forEach(function (p) { p.group.forEach(function (e) { list.push({ id: e.id, campos: Object.assign(productFields(p.it), { codigo: '' }) }); }); });
     return saveChanges(list, true).then(function () { closeModal(); flash(okText, true); }).catch(failSave);
   }
   function solveAlert(r, nota) {
@@ -723,6 +774,7 @@
   }
   function undoDone(r) {
     if (r._undo) return saveChanges([{ id: r._undo, campos: null }]).then(function () { flash('Corrección deshecha', true); }).catch(failSave);
+    if (r._undoIds) return saveChanges(r._undoIds.map(function (id) { return { id: id, campos: null }; })).then(function () { flash('Corrección deshecha', true); }).catch(failSave);
     var next = Object.assign({}, S.resueltos); next[r._reopen] = Object.assign({}, next[r._reopen], stampOf(next[r._reopen]), { deshecho: true });
     return kvSet('resueltos', next).then(function () { S.resueltos = next; renderTab(currentTab); flash('Aviso abierto otra vez', true); }).catch(failSave);
   }
@@ -766,6 +818,7 @@
           if (x.it && x.it.sku !== raw.sku) Object.assign(c, x.it);
           if (x.lugar !== rawPlace) c.lugar = x.lugar;
           if (x.excluir) c.excluir = true;
+          if (e.corregido && e.corregido.codigo && x.it && x.it.sku === e.sku) c.codigo = e.corregido.codigo;
           if (!Object.keys(c).length) c = null; else if (x.nota) c.nota = x.nota;
           if (!c && !e.corregido) { finish(); return; } // nada cambió
           this.disabled = true;
@@ -781,9 +834,14 @@
     var open = a && openAlerts().some(function (x) { return x['Qué revisar'] === a['Qué revisar'] && x._ids.some(function (id) { return ids.indexOf(id) >= 0; }); });
     var help = a ? (open ? 'Si está bien, márcalo como solucionado. Si no, corrige el registro que tenga el problema.' : 'Con la corrección, este aviso ya no aparece.')
       : p['Qué hacer'] === 'ACTIVAR' ? 'Actívalo en Bsale. Esta línea se cierra al cargar una lista de productos nueva donde aparezca activo.' + (p._sug ? ' Antes, confirma que es el producto correcto.' : '')
+      : p['Qué hacer'] === 'PODRÍA EXISTIR' ? 'El código leído no está en Bsale, pero hay productos con un nombre parecido. Si es uno de estos, elígelo. Si ninguno corresponde, búscalo en Bsale antes de crearlo.'
+      : p['Qué hacer'] === 'ELEGIR VERSIÓN' ? 'El código leído sirve para varios productos. Elige cuál se contó.'
       : p['Qué hacer'] === 'BUSCAR O CREAR' ? 'El código leído no está en Bsale, pero el producto puede existir con otro código, activo o inactivo. Búscalo por nombre antes de crearlo. Si existe y está activo, usa Asignar. Si no existe, créalo con este código y carga una lista nueva.'
       : p['Qué hacer'] === 'LISTA NUEVA' ? 'Ya está activo. Esta línea se cierra al cargar una lista de productos nueva.' : p.Sugerencia;
-    openModal('<h2>' + esc(a ? a['Qué revisar'] : p['Qué hacer']) + '</h2><p><b>' + esc((a || p).Producto) + '</b>' + ((a || p).Variante ? ' — ' + esc((a || p).Variante) : '') + '</p><p class="muted">' + esc(help) + '</p><ul class="confirm-list">' +
+    var cand = p ? (p._cand || []).map(function (s) { return S.bySku[s]; }).filter(Boolean) : [];
+    openModal('<h2>' + esc(a ? a['Qué revisar'] : p['Qué hacer']) + '</h2><p><b>' + esc((a || p).Producto) + '</b>' + ((a || p).Variante ? ' — ' + esc((a || p).Variante) : '') + '</p><p class="muted">' + esc(help) + '</p>' + cand.map(function (it, i) {
+        return '<div class="rev-li cand"><span><b>' + esc(it.producto + (it.variante ? ' — ' + it.variante : '')) + '</b><br><small class="muted">SKU ' + esc(C.skuOut(it)) + ' · ' + esc(it.soloLista ? C.listState(it) : 'Activo') + '</small></span><button class="small" data-cand="' + i + '">Es este</button></div>';
+      }).join('') + '<ul class="confirm-list">' +
       list.map(function (e) {
         var dead = v[e.id] || e.excluido;
         return '<li class="rev-li"><span class="' + (dead ? 'voided' : '') + '"><b>×' + fmt(e.cantidad) + '</b> · ' + esc(placeOf(e)) + ' · ' + esc(e.local) + '<br><small class="muted">' + esc(e.equipo || '') + ' · ' + esc(e.match) + esc(qtyDetail(e)) + fixText(e) + '</small></span>' +
@@ -792,6 +850,7 @@
       '<div class="actions"><button class="ghost" id="rvNo">Cerrar</button>' + (open ? '<button class="primary" id="rvOk">Marcar como solucionado</button>' : '') + '</div>', function (card) {
         card.setAttribute('tabindex', '-1'); card.focus();
         $('rvNo').onclick = closeModal;
+        card.querySelectorAll('[data-cand]').forEach(function (b) { b.onclick = function () { closeModal(); askAssign(p._key, cand[+b.dataset.cand], '¿Asignar?'); }; });
         card.querySelectorAll('[data-fixin]').forEach(function (b) { b.onclick = function () { closeModal(); openFix(b.dataset.fixin, function () { openReview(r); }); }; });
         if (open) $('rvOk').onclick = function () { this.disabled = true; solveAlert(a, $('rvNote').value.trim()).then(function () { closeModal(); beep('save'); flash('Solucionado', true); }).catch(failSave); };
       });
@@ -902,7 +961,7 @@
   }
 
   function exportReview() {
-    var rows = reviewRows(openAlerts(), pendingRows());
+    var rows = reviewRows(openAlerts(), pendingRows(), openCodes());
     if (!rows.length) { alertBox('Nada que descargar', 'No queda nada por resolver.'); return; }
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheet(rows, REV_COLS), 'Por resolver');
@@ -918,7 +977,7 @@
 
   // Lista para corregir los SKU en Bsale: código que tiene hoy y código que se leyó en el producto.
   function exportCodes() {
-    var rows = C.codeDiffs(S.catalog.items, V());
+    var rows = codeRows();
     if (!$('codeAll').checked) rows = rows.filter(function (r) { return r._tipo === 'distinto'; });
     if (!rows.length) { alertBox('Nada que descargar', 'No hay productos contados con un código distinto al de Bsale.'); return; }
     var wb = XLSX.utils.book_new();
@@ -934,7 +993,7 @@
     XLSX.utils.book_append_sheet(wb, sheet(rep.resumen, ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar', 'Contado', 'Diferencia', 'Estado'].concat(L)), 'Resumen por SKU');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
-    XLSX.utils.book_append_sheet(wb, sheet(C.codeDiffs(S.catalog.items, V()), CODE_COLS), 'Códigos distintos');
+    XLSX.utils.book_append_sheet(wb, sheet(codeRows(), CODE_COLS), 'Códigos distintos');
     XLSX.utils.book_append_sheet(wb, sheet(pendingRows(), PEND_COLS), 'Activar o crear');
     XLSX.utils.book_append_sheet(wb, sheet(openAlerts(), ALERT_COLS), 'Revisar conteo');
     XLSX.utils.book_append_sheet(wb, sheet(doneRows(), DONE_COLS), 'Correcciones');
@@ -974,9 +1033,9 @@
     if (!S.catalog) return;
     var bySku = S.bySku, v = voidedSet();
     C.applyChanges(S.events, S.ajustes).forEach(function (e) {
-      var linked = e.match === LEARN || (e.corregido && e.corregido.sku && !e.original.sku);
-      if (e.type === 'conteo' && linked && e.codigo && e.sku && !v[e.id] && !e.excluido && bySku[e.sku] && !S.index.exact[e.codigo]) {
-        S.index.exact[e.codigo] = [bySku[e.sku]]; S.learned[C.norm(e.codigo)] = true; totalsCache = null;
+      var linked = e.match === LEARN || (e.corregido && e.corregido.sku && !e.original.sku), code = e.original ? e.original.codigo : e.codigo;
+      if (e.type === 'conteo' && linked && code && e.sku && !v[e.id] && !e.excluido && bySku[e.sku] && !S.index.exact[code]) {
+        S.index.exact[code] = [bySku[e.sku]]; S.learned[C.norm(code)] = true; totalsCache = null;
       }
     });
   }
@@ -1294,6 +1353,7 @@
     document.body.addEventListener('click', function (e) {
       var c = e.target.closest('[data-confirm]'); if (c) { askAssign(c.dataset.confirm, S.bySku[c.dataset.sku], '¿Confirmar?'); return; }
       var rv = e.target.closest('[data-review]'); if (rv) { openReview(sumRows[+rv.dataset.review]); return; }
+      var cd = e.target.closest('[data-code]'); if (cd) { openCode(sumRows[+cd.dataset.code]); return; }
       var ud = e.target.closest('[data-undo]'); if (ud) { undoDone(sumRows[+ud.dataset.undo]); return; }
       var fx = e.target.closest('[data-fix]'); if (fx) { openFix(fx.dataset.fix); return; }
       var a = e.target.closest('[data-assign]'); if (a) { assignNotFound(a.dataset.assign); return; }
