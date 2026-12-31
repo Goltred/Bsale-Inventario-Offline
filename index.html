@@ -73,11 +73,18 @@
         <option value="diff">Con diferencia</option>
         <option value="counted">Contados</option>
         <option value="notcounted">No contados</option>
+        <option value="pending">Por activar o crear en Bsale</option>
         <option value="codes">Código leído distinto al de Bsale</option>
         <option value="notfound">Códigos no encontrados</option>
         <option value="all">Todos</option>
       </select>
       <input id="sumFilter" placeholder="Filtrar">
+    </div>
+    <div id="pendBox" class="box hidden">
+      <p class="muted">Productos contados que no están en la plantilla. Actívalos o créalos en Bsale con el mismo código, descarga otra vez la plantilla de Toma de inventario y cárgala en Ajustes: los registros se reconocen solos.</p>
+      <p id="pendWarn" class="bad-t hidden">Carga la lista completa de productos en Ajustes para saber cuáles ya existen inactivos.</p>
+      <p id="pendInfo"></p>
+      <button id="btnPending" class="primary">Descargar esta lista (Excel)</button>
     </div>
     <div id="codeDiffBox" class="box hidden">
       <p class="muted" id="codeDiffInfo"></p>
@@ -107,6 +114,9 @@
       <h3>1. Plantilla de Bsale</h3>
       <p class="muted">Carga la plantilla de <b>Toma de inventario</b> de Bsale (Inventario.xls). Trae todos los SKU y nombres, y define el formato del archivo final. Queda guardada solo en este equipo.</p>
       <label class="file-btn primary-file">Cargar plantilla de Toma de inventario <input type="file" id="fileTemplate" accept=".xls,.xlsx,.csv,.html"></label>
+      <p class="muted">Carga también la <b>lista completa de productos</b> (informe de productos de Bsale, con activos e inactivos). Así la app reconoce productos inactivos y te dice cuáles activar o crear.</p>
+      <label class="file-btn">Cargar lista completa de productos <input type="file" id="fileProducts" accept=".xls,.xlsx,.csv"></label>
+      <button id="btnProductsClear" class="ghost small hidden">Quitar lista de productos</button>
       <details class="opt-box">
         <summary>Opcional: planilla de Stock actual</summary>
         <p class="muted">Sirve para reconocer productos cuyo código de barras es distinto al SKU (por ejemplo SKU 1488) y para comparar contra el stock de Bsale. Expórtala sin el filtro "Con stock".</p>

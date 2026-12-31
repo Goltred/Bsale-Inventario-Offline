@@ -36,6 +36,10 @@ Después de abrirla una vez, funciona sin conexión.
 6. **Juntar equipos:** cada equipo usa "Exportar mi conteo" y el equipo que arma la planilla final usa "Importar conteos de otros equipos". No se duplican registros.
 7. **Resumen:** "Descargar para Bsale" genera el archivo con las columnas de la plantilla (SKU, Variante, Cantidad, Serie), una línea por SKU con el total de todos los sectores y equipos. También hay una versión con el formato idéntico al .xls de Bsale y un informe completo.
 8. **Resumen → "Código leído distinto al de Bsale":** productos contados cuyo código no es el SKU que está en Bsale, para corregirlos allá. Se descarga en Excel. Carga primero el conteo en Bsale y cambia los SKU después.
+9. **Lista completa de productos:** en Ajustes, carga el informe de productos de Bsale (activos e inactivos). La plantilla de inventario solo trae los activos con control de stock.
+   - Al escanear un producto inactivo, la app lo reconoce y lo marca.
+   - Los registros "no encontrados" cuyo código calza con un producto se reconocen solos. Los registros guardados no se modifican.
+   - **Resumen → "Por activar o crear en Bsale"** es la lista de trabajo. Después de activar o crear los productos, descarga otra vez la plantilla, cárgala y genera el archivo final.
 
 ## Archivos
 - `index.html`, `styles.css`, `app.js` (interfaz), `core.js` (búsqueda, totales y planillas)

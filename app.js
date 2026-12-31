@@ -1,7 +1,7 @@
 /* Conteo de inventario · Guild Dreams. Funciona sin conexión; todos los datos quedan en este equipo. */
 (function () {
   'use strict';
-  var VERSION = '1.4.0';
+  var VERSION = '1.5.0';
   var C = window.Core;
 
   // ---------- Utilidades ----------
@@ -57,13 +57,18 @@
 
   // ---------- Estado ----------
   var S = {
-    catalog: null, template: null, stock: null, index: C.buildIndex([]), events: [], places: [], place: '', boxes: {}, bySku: {},
+    catalog: null, template: null, stock: null, products: null, learned: {}, index: C.buildIndex([]), events: [], places: [], place: '', boxes: {}, bySku: {},
     settings: { device: '', sound: true, fast: false, bigQty: 30, showBsale: false }, deviceId: ''
   };
   var totalsCache = null;
   function sortEvents() { S.events.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0; }); totalsCache = null; }
-  function T() { if (!totalsCache) totalsCache = C.totals(S.events); return totalsCache; }
-  function NF() { var t = T(); return t.nf || (t.nf = C.knownNotFound(S.events)); } // no encontrados ya registrados, por código
+  // Totales sobre la vista de los registros con el catálogo actual (ver resolveEvents en core.js).
+  function T() {
+    if (!totalsCache) { var view = C.resolveEvents(S.events, S.index, S.learned); totalsCache = C.totals(view); totalsCache.view = view; }
+    return totalsCache;
+  }
+  function V() { return T().view; }
+  function NF() { var t = T(); return t.nf || (t.nf = C.knownNotFound(V())); } // no encontrados ya registrados, por código
   function placeOf(e) { var t = T(); if (!t.moved) t.moved = C.movedPlaces(S.events); return t.moved[e.id] || e.lugar; } // sector actual del registro
   function voidedSet() { var v = {}; S.events.forEach(function (e) { if (e.type === 'anulacion') v[e.anula] = e; }); return v; }
 
@@ -142,8 +147,11 @@
   function savePlaces() { return kvSet('places', S.places).then(function () { return kvSet('place', S.place); }); }
 
   // ---------- Estado visible ----------
+  function inTemplate() { return S.catalog.items.reduce(function (n, it) { return n + (it.soloLista ? 0 : 1); }, 0); }
+  // Etiqueta para productos que están en la lista completa pero no en la plantilla de inventario.
+  function stateText(it) { return !it.soloLista ? '' : C.listState(it) === 'Activo' ? 'No está en la plantilla' : C.listState(it) + ' en Bsale'; }
   function updateStatus() {
-    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(S.catalog.items.length) + ' SKU' + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.template ? ' · falta plantilla' : '')) : 'Sin archivos de Bsale';
+    $('stCatalog').textContent = S.catalog ? ('Catálogo: ' + fmt(inTemplate()) + ' SKU' + (S.products ? ' + ' + fmt(S.catalog.items.length - inTemplate()) + ' fuera de plantilla' : '') + (S.catalog.meta.Sucursal ? ' · ' + S.catalog.meta.Sucursal : '') + (!S.template ? ' · falta plantilla' : '')) : 'Sin archivos de Bsale';
     var n = S.place ? C.activeEvents(S.events).filter(function (e) { return e.lugar === S.place; }).reduce(function (a, e) { return a + e.cantidad; }, 0) : 0;
     $('stPlace').textContent = S.place ? (S.place + ': ' + fmt(n) + ' unidades') : '';
     $('noPlaceWarn').classList.toggle('hidden', !!S.place);
@@ -214,7 +222,7 @@
     return '<div class="item-card">' +
       '<div class="item-name">' + esc(it.producto) + '</div>' +
       (it.variante ? '<div class="item-variant">' + esc(it.variante) + '</div>' : '') +
-      (it.nf ? '<div class="nf-tag">No encontrado en Bsale</div>' : '') +
+      (it.nf ? '<div class="nf-tag">No encontrado en Bsale</div>' : it.soloLista ? '<div class="nf-tag">' + esc(stateText(it)) + '</div>' : '') +
       '<div class="item-codes">' + (it.nf ? 'Código' : 'SKU') + ' <b>' + esc(it.sku || it.codigo) + '</b>' + (it.barcode && it.barcode !== it.sku ? ' · Código ' + esc(it.barcode) : '') + (code && code !== it.sku && code !== it.barcode && !it.nf ? ' · Leído ' + esc(code) : '') + '</div>' +
       '<div class="item-stats">' + (S.settings.showBsale && it.stock != null ? '<span>Bsale: <b>' + fmt(it.stock) + '</b>' + (it.porDespachar ? ' (por despachar ' + fmt(it.porDespachar) + ')' : '') + '</span>' : '') +
       '<span>Contado total: <b>' + fmt(t ? t.total : 0) + '</b></span><span>Aquí: <b>' + fmt(here) + '</b></span></div>' +
@@ -323,7 +331,7 @@
     $('boxList').innerHTML = keys.map(function (k) {
       var b = S.boxes[k];
       return '<li><span>' + esc(b.producto) + (b.variante ? ' — ' + esc(b.variante) : '') + '<br><small class="muted">Caja ' + esc(k) + ' · SKU ' + esc(b.sku) + ' · ' + fmt(b.porCaja) + ' sobres por caja' +
-        (S.catalog && !S.bySku[b.sku] ? ' · <span class="bad-t">el SKU no está en la plantilla</span>' : '') + '</small></span>' +
+        (S.catalog && !S.bySku[b.sku] ? ' · <span class="bad-t">el SKU no está en los archivos de Bsale</span>' : '') + '</small></span>' +
         '<span class="li-actions"><button class="ghost small" data-boxedit="' + esc(k) + '">Editar</button> <button class="ghost small" data-boxdel="' + esc(k) + '">Quitar</button></span></li>';
     }).join('') || '<li class="muted">Aún no hay cajas. Escanea una caja sellada y elige "Es una caja sellada".</li>';
   }
@@ -350,7 +358,7 @@
 
   function optionRow(it, i) {
     var t = it.nf ? T().notFound[it.codigo] : T().bySku[it.sku];
-    return '<button class="opt" data-i="' + i + '"><span class="opt-name">' + esc(it.producto) + (it.variante ? ' — <b>' + esc(it.variante) + '</b>' : '') + '</span>' +
+    return '<button class="opt" data-i="' + i + '"><span class="opt-name">' + esc(it.producto) + (it.variante ? ' — <b>' + esc(it.variante) + '</b>' : '') + (it.soloLista ? ' <span class="nf-tag">' + esc(stateText(it)) + '</span>' : '') + '</span>' +
       '<span class="opt-meta">' + (it.nf ? 'No encontrado en Bsale · ' + esc(it.codigo) : 'SKU ' + esc(it.sku)) + (it.barcode !== it.sku ? ' · Cód. ' + esc(it.barcode) : '') + (S.settings.showBsale && it.stock != null ? ' · Bsale ' + fmt(it.stock) : '') + ' · Contado ' + fmt(t ? t.total : 0) + '</span></button>';
   }
 
@@ -474,7 +482,7 @@
     var from = placeOf(target), v = voidedSet();
     var dest = S.places.filter(function (p) { return p !== from; });
     if (!dest.length) { alertBox('Falta un sector', 'Crea primero el otro sector en Ajustes → Sectores.'); return; }
-    var same = S.events.filter(function (e) {
+    var same = V().filter(function (e) {
       return e.type === 'conteo' && !v[e.id] && placeOf(e) === from && (target.sku ? e.sku === target.sku : !e.sku && C.nfKey(e) === C.nfKey(target));
     });
     var total = same.reduce(function (a, e) { return a + e.cantidad; }, 0);
@@ -527,7 +535,7 @@
   }
   function renderRecent() {
     var v = voidedSet();
-    var mine = S.events.filter(function (e) { return e.type === 'conteo' && e.deviceId === S.deviceId; }).slice(-15).reverse();
+    var mine = V().filter(function (e) { return e.type === 'conteo' && e.deviceId === S.deviceId; }).slice(-15).reverse();
     $('recentList').innerHTML = mine.map(function (e) {
       var dead = !!v[e.id];
       return '<li class="' + (dead ? 'voided' : '') + '"><div><b>+' + e.cantidad + '</b> ' + esc(e.producto || ('NO ENCONTRADO: ' + (e.nota || ''))) + (e.variante ? ' — ' + esc(e.variante) : '') +
@@ -539,7 +547,7 @@
   // ---------- Registro ----------
   function renderLog() {
     var v = voidedSet(), pl = $('logPlace').value, f = C.fold($('logFilter').value.trim());
-    var rows = S.events.map(function (e, i) { return { e: e, n: i + 1 }; }).filter(function (x) {
+    var rows = V().map(function (e, i) { return { e: e, n: i + 1 }; }).filter(function (x) {
       if (pl && placeOf(x.e) !== pl) return false;
       if (f && C.fold([x.e.sku, x.e.codigo, x.e.producto, x.e.variante, x.e.nota].join(' ')).indexOf(f) < 0) return false;
       return true;
@@ -551,31 +559,38 @@
       if (e.type === 'traslado') return '<tr class="move-row"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(e.lugar) + '</td><td colspan="3">MOVIDO: ' + esc(e.mueveN) + '</td></tr>';
       var dead = !!v[e.id], here = placeOf(e);
       return '<tr class="' + (dead ? 'voided' : '') + '"><td>' + x.n + '</td><td>' + esc(e.local) + '</td><td>' + esc(here) + (here !== e.lugar ? '<div class="muted small">antes ' + esc(e.lugar) + '</div>' : '') + '</td><td>' + esc(e.producto || ('NO ENCONTRADO: ' + e.nota)) + (e.variante ? ' — ' + esc(e.variante) : '') +
-        '<div class="muted small">' + esc(e.match) + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + (dead ? ' · ANULADO' : '') + '</div>' + (dead ? '' : rowActions(e)) + '</td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td></tr>';
+        '<div class="muted small">' + esc(e.match) + (e.reconocido ? ' · reconocido después' + (e.nota ? ' (' + esc(e.nota) + ')' : '') : '') + esc(qtyDetail(e)) + (e.equipo ? ' · ' + esc(e.equipo) : '') + (dead ? ' · ANULADO' : '') + '</div>' + (dead ? '' : rowActions(e)) + '</td><td>' + esc(e.sku || e.codigo) + '</td><td>' + e.cantidad + '</td></tr>';
     }).join('');
   }
 
   // ---------- Resumen ----------
+  var PEND_COLS = ['Qué hacer', 'Producto', 'Variante', 'Unidades', 'SKU en Bsale', 'Código leído', 'Estado en Bsale', 'Sugerencia', 'Nota del conteo', 'Sectores', 'Equipos'];
   var CODE_COLS = ['SKU en Bsale', 'Código leído', 'Producto', 'Variante', 'Unidades', 'Registros', 'Diferencia de código', 'Revisar', 'Sectores', 'Equipos'];
   function renderSummary() {
     if (!S.catalog) { $('sumCards').innerHTML = '<p class="muted">Carga la planilla para ver el resumen.</p>'; $('sumTable').innerHTML = ''; return; }
-    var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
+    var rep = C.buildReport(S.catalog.items, V(), S.places, {});
     var counted = rep.resumen.filter(function (r) { return r.Estado !== 'NO CONTADO'; });
     var diff = counted.filter(function (r) { return r.Diferencia !== 0 && r.Diferencia !== ''; });
     var unitsC = counted.reduce(function (a, r) { return a + r.Contado; }, 0);
     var unitsB = S.stock ? fmt(S.catalog.items.reduce(function (a, it) { return a + (it.stock || 0); }, 0)) : '—';
     var nf = rep.noEncontrados.reduce(function (a, r) { return a + r.Cantidad; }, 0);
+    var pend = C.pendingInBsale(S.index, V(), !!S.products);
     var cards = [
-      ['SKU en catálogo', fmt(S.catalog.items.length)], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
-      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', unitsB], ['Unidades no encontradas', fmt(nf)]
+      ['SKU en la plantilla', fmt(inTemplate())], ['SKU contados', fmt(counted.length)], ['SKU sin contar', fmt(rep.noContados.length)],
+      ['Sin contar con stock en Bsale', fmt(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }).length)], ['SKU con diferencia', fmt(diff.length)], ['Unidades contadas', fmt(unitsC)], ['Unidades en Bsale', unitsB], ['Unidades no encontradas', fmt(nf)], ['Productos por activar, crear o revisar', fmt(pend.length)]
     ].filter(function (c) { return S.stock || ['Sin contar con stock en Bsale', 'SKU con diferencia', 'Unidades en Bsale'].indexOf(c[0]) < 0; });
     $('sumCards').innerHTML = cards.map(function (c) { return '<div class="card"><div class="card-n">' + c[1] + '</div><div class="card-l">' + c[0] + '</div></div>'; }).join('');
 
     var mode = $('sumMode').value, f = C.fold($('sumFilter').value.trim());
     var rows, cols;
-    $('codeDiffBox').classList.toggle('hidden', mode !== 'codes');
-    if (mode === 'codes') {
-      rows = C.codeDiffs(S.catalog.items, S.events); cols = CODE_COLS;
+    $('codeDiffBox').classList.toggle('hidden', mode !== 'codes'); $('pendBox').classList.toggle('hidden', mode !== 'pending');
+    if (mode === 'pending') {
+      rows = pend; cols = [''].concat(PEND_COLS);
+      var by = {}; pend.forEach(function (r) { by[r['Qué hacer']] = (by[r['Qué hacer']] || 0) + 1; });
+      $('pendInfo').textContent = pend.length ? Object.keys(by).map(function (k) { return k + ': ' + by[k]; }).join(' · ') : 'Todo lo contado está en la plantilla.';
+      $('pendWarn').classList.toggle('hidden', !!S.products);
+    } else if (mode === 'codes') {
+      rows = C.codeDiffs(S.catalog.items, V()); cols = CODE_COLS;
       var dist = rows.filter(function (r) { return r._tipo === 'distinto'; }), skus = {};
       dist.forEach(function (r) { skus[r['SKU en Bsale']] = true; });
       var np = Object.keys(skus).length;
@@ -598,14 +613,17 @@
   }
 
 
-  // Asigna a un producto todos los registros "no encontrado" de un mismo código o nota.
+  // Asigna a un producto todos los registros "no encontrado" de un mismo código o nota ("nf:clave"),
+  // o los que hoy se ven con un SKU que hay que cambiar ("sku:clave").
   // No borra nada: anula los originales y crea registros nuevos con el SKU, en el mismo sector y cantidad.
   function assignNotFound(key) {
-    var v = voidedSet();
-    var group = S.events.filter(function (e) { return e.type === 'conteo' && !e.sku && !v[e.id] && C.nfKey(e) === key; });
+    var v = voidedSet(), bySkuKey = key.indexOf('sku:') === 0; key = key.replace(/^(sku|nf):/, '');
+    var ids = {};
+    V().forEach(function (e) { if (e.type === 'conteo' && !v[e.id] && (bySkuKey ? e.sku === key : !e.sku && C.nfKey(e) === key)) ids[e.id] = true; });
+    var group = S.events.filter(function (e) { return ids[e.id]; }); // los registros tal como se guardaron
     if (!group.length) return;
     var total = group.reduce(function (a, e) { return a + e.cantidad; }, 0);
-    var hint = (group[0].nota || '').split(/\s+/).slice(0, 3).join(' ');
+    var hint = (group[0].nota || group[0].producto || '').split(/\s+/).slice(0, 3).join(' ');
     searchByName(hint, group[0].codigo || '', function (it) {
       openModal('<h2>¿Asignar?</h2><p><b>' + fmt(total) + '</b> unidades (' + group.length + ' registros) de "' + esc(key) + '" pasarán a:</p>' + itemCard(it, '') +
         '<div class="actions"><button class="ghost" id="aNo">Cancelar</button><button class="primary" id="aYes">Asignar</button></div>', function () {
@@ -613,13 +631,14 @@
           $('aYes').onclick = function () {
             var now = new Date(), out = [];
             group.forEach(function (e) {
-              var desc = (e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + ', ' + placeOf(e) + ')';
+              var desc = (e.producto || e.nota || e.codigo) + ' ×' + e.cantidad + ' (' + e.local + ', ' + placeOf(e) + ')';
               out.push({ id: uid(), type: 'anulacion', anula: e.id, anulaN: desc + ' → asignado a ' + it.sku, ts: now.toISOString(), local: localStamp(now), lugar: placeOf(e),
-                codigo: e.codigo, sku: '', cantidad: 0, equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
+                codigo: e.codigo, sku: e.sku || '', cantidad: 0, equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
               out.push({ id: uid(), type: 'conteo', ts: now.toISOString(), local: localStamp(now), lugar: placeOf(e), codigo: e.codigo || '', sku: it.sku, barcode: it.barcode,
-                producto: it.producto, variante: it.variante, cantidad: e.cantidad, match: e.codigo ? LEARN : 'asignado desde no encontrado',
-                nota: 'Asignado desde no encontrado, registro original ' + e.local + (e.nota ? ': ' + e.nota : ''), origen: e.id,
+                producto: it.producto, variante: it.variante, cantidad: e.cantidad, match: e.sku ? (/^caja sellada/.test(e.match || '') ? e.match : 'asignado desde otro SKU') : e.codigo ? LEARN : 'asignado desde no encontrado',
+                nota: 'Asignado desde ' + (e.sku ? 'el SKU ' + e.sku : 'no encontrado') + ', registro original ' + e.local + (e.nota ? ': ' + e.nota : ''), origen: e.id,
                 equipo: S.settings.device || '', deviceId: S.deviceId, v: VERSION });
+              ['cajas', 'sobresPorCaja', 'operacion'].forEach(function (k) { if (e[k] != null) out[out.length - 1][k] = e[k]; });
             });
             putEvents(out).then(function () {
               S.events = S.events.concat(out); sortEvents(); learnCodes();
@@ -641,7 +660,7 @@
 
   // Archivo para "Toma de inventario" de Bsale: mismas columnas y orden que la plantilla.
   function tomaRows() {
-    return C.buildToma(S.catalog.items, S.events, { soloContados: !$('optAll').checked });
+    return C.buildToma(S.catalog.items, V(), { soloContados: !$('optAll').checked });
   }
   function checkBeforeToma(next) {
     if (!S.catalog) { alertBox('Faltan archivos', 'Carga la plantilla de Toma de inventario de Bsale en Configuración.'); return; }
@@ -652,9 +671,8 @@
     var msgs = [];
     if ($('optAll').checked && zeroed.length) msgs.push('<b>' + fmt(zeroed.length) + ' SKU con stock en Bsale no fueron contados</b> y quedarán en <b>0</b> (suman ' + fmt(zeroed.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades). Revisa la hoja "No contados" del informe.');
     if (nf) msgs.push('Hay <b>' + nf + ' productos no encontrados en Bsale</b>. Se incluyen al final del archivo marcados como "NO ENCONTRADO EN BSALE" (con el código leído como SKU, si hay). Bsale probablemente los rechace: créalos en Bsale o asígnalos a un SKU desde Resumen → Códigos no encontrados.');
-    // Pasa si se cambian SKU en Bsale y se carga una plantilla nueva después de contar.
-    var out = Object.keys(T0).filter(function (k) { return !S.bySku[k]; });
-    if (out.length) msgs.push('<b class="bad-t">' + fmt(out.length) + ' SKU contados no están en la plantilla cargada</b> y NO irán en el archivo (suman ' + fmt(out.reduce(function (a, k) { return a + T0[k].total; }, 0)) + ' unidades): ' + esc(out.slice(0, 10).join(', ')) + (out.length > 10 ? '…' : '') + '. Carga la plantilla con la que se hizo el conteo.');
+    var pend = C.pendingInBsale(S.index, V(), !!S.products).filter(function (r) { return r._key.indexOf('sku:') === 0; });
+    if (pend.length) msgs.push('<b class="bad-t">' + fmt(pend.length) + ' productos contados no están en la plantilla cargada</b> (' + fmt(pend.reduce(function (a, r) { return a + r.Unidades; }, 0)) + ' unidades). Van al final del archivo, marcados. Lo mejor es activarlos en Bsale (Resumen → Por activar o crear), descargar otra vez la plantilla, cargarla aquí y recién entonces generar el archivo.');
     if (!msgs.length) { next(); return; }
     openModal('<h2>Antes de descargar</h2><p>' + msgs.join('</p><p>') + '</p><div class="actions"><button class="ghost" id="tNo">Volver</button><button class="primary" id="tYes">Descargar igual</button></div>', function () {
       $('tNo').onclick = closeModal; $('tYes').onclick = function () { closeModal(); next(); };
@@ -682,9 +700,18 @@
     });
   }
 
+  // Lista de trabajo para dejar Bsale listo antes de descargar una plantilla nueva.
+  function exportPending() {
+    var rows = C.pendingInBsale(S.index, V(), !!S.products);
+    if (!rows.length) { alertBox('Nada que descargar', 'Todo lo contado está en la plantilla cargada.'); return; }
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, sheet(rows, PEND_COLS), 'Activar o crear');
+    XLSX.writeFile(wb, 'Activar_o_crear_en_Bsale_' + stamp() + '.xlsx');
+  }
+
   // Lista para corregir los SKU en Bsale: código que tiene hoy y código que se leyó en el producto.
   function exportCodes() {
-    var rows = C.codeDiffs(S.catalog.items, S.events);
+    var rows = C.codeDiffs(S.catalog.items, V());
     if (!$('codeAll').checked) rows = rows.filter(function (r) { return r._tipo === 'distinto'; });
     if (!rows.length) { alertBox('Nada que descargar', 'No hay productos contados con un código distinto al de Bsale.'); return; }
     var wb = XLSX.utils.book_new();
@@ -694,19 +721,21 @@
 
   function exportFinal() {
     if (!S.catalog) { alertBox('Faltan archivos', 'Carga los archivos de Bsale primero.'); return; }
-    var rep = C.buildReport(S.catalog.items, S.events, S.places, {});
+    var rep = C.buildReport(S.catalog.items, V(), S.places, {});
     var wb = XLSX.utils.book_new();
     var L = rep.lugares;
     XLSX.utils.book_append_sheet(wb, sheet(rep.resumen, ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar', 'Contado', 'Diferencia', 'Estado'].concat(L)), 'Resumen por SKU');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noContados.filter(function (r) { return r['Stock Bsale'] > 0; }), ['SKU', 'Código de barras', 'Producto', 'Variante', 'Stock Bsale', 'Por despachar']), 'No contados con stock');
     XLSX.utils.book_append_sheet(wb, sheet(rep.noEncontrados, ['Código leído', 'Cantidad', 'Registros', 'Notas'].concat(L)), 'No encontrados');
-    XLSX.utils.book_append_sheet(wb, sheet(C.codeDiffs(S.catalog.items, S.events), CODE_COLS), 'Códigos distintos');
+    XLSX.utils.book_append_sheet(wb, sheet(C.codeDiffs(S.catalog.items, V()), CODE_COLS), 'Códigos distintos');
+    XLSX.utils.book_append_sheet(wb, sheet(C.pendingInBsale(S.index, V(), !!S.products), PEND_COLS), 'Activar o crear');
     XLSX.utils.book_append_sheet(wb, sheet(rep.registro, ['N°', 'Fecha y hora', 'Sector', 'Sector original', 'Tipo', 'Código leído', 'SKU', 'Producto', 'Variante', 'Cantidad', 'Cajas', 'Sobres por caja', 'Operación', 'Coincidencia', 'Anula registro', 'Mueve registro', 'Equipo', 'Nota', 'ID']), 'Registro');
     var devices = {}; S.events.forEach(function (e) { devices[e.equipo || e.deviceId] = true; });
     var info = [
       { 'Dato': 'Generado', 'Valor': localStamp(new Date()) },
       { 'Dato': 'Plantilla toma de inventario', 'Valor': S.template ? S.template.fileName + ' (cargada ' + S.template.loadedAt + ')' : 'no cargada' },
       { 'Dato': 'Planilla de stock', 'Valor': S.stock ? S.stock.fileName + ' (cargada ' + S.stock.loadedAt + ')' : 'no cargada' },
+      { 'Dato': 'Lista completa de productos', 'Valor': S.products ? S.products.fileName + ' (cargada ' + S.products.loadedAt + ')' : 'no cargada' },
       { 'Dato': 'Sucursal', 'Valor': S.stock && S.stock.meta.Sucursal || '' },
       { 'Dato': 'Filtro de la planilla de stock', 'Valor': S.stock && S.stock.meta.Filtros || '' },
       { 'Dato': 'Equipos en el registro', 'Valor': Object.keys(devices).join(', ') },
@@ -718,9 +747,10 @@
 
   // ---------- Archivos de Bsale ----------
   function rebuildCatalog() {
+    S.learned = {};
     if (!S.template && !S.stock) { S.catalog = null; S.bySku = {}; S.index = C.buildIndex([]); totalsCache = null; return; }
-    var m = C.mergeCatalog(S.template, S.stock);
-    S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
+    var m = C.mergeCatalog(S.template, S.stock, S.products);
+    S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], S.products ? S.products.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
     S.bySku = {}; S.catalog.items.forEach(function (it) { S.bySku[it.sku] = it; });
     S.index = C.buildIndex(S.catalog.items); totalsCache = null;
     learnCodes();
@@ -733,7 +763,7 @@
     var bySku = S.bySku, v = voidedSet();
     S.events.forEach(function (e) {
       if (e.type === 'conteo' && e.match === LEARN && e.codigo && e.sku && !v[e.id] && bySku[e.sku] && !S.index.exact[e.codigo]) {
-        S.index.exact[e.codigo] = [bySku[e.sku]];
+        S.index.exact[e.codigo] = [bySku[e.sku]]; S.learned[C.norm(e.codigo)] = true; totalsCache = null;
       }
     });
   }
@@ -755,10 +785,12 @@
     var list = Array.prototype.slice.call(files), msgs = [], changed = false;
     function next() {
       if (!list.length) {
-        $('fileTemplate').value = ''; $('fileStock').value = '';
+        $('fileTemplate').value = ''; $('fileStock').value = ''; $('fileProducts').value = '';
         if (!changed) { if (msgs.length) alertBox('Archivos', msgs.join('<br>')); return; }
-        Promise.all([kvSet('template', S.template || null), kvSet('stock', S.stock || null)]).then(function () {
-          rebuildCatalog(); renderCatalogInfo(); updateStatus();
+        Promise.all([kvSet('template', S.template || null), kvSet('stock', S.stock || null), kvSet('products', S.products || null)]).then(function () {
+          rebuildCatalog(); renderCatalogInfo(); renderAll();
+          var rec = V().filter(function (e) { return e.reconocido; }).length;
+          if (rec) msgs.push('<b>' + fmt(rec) + ' registros</b> que no tenían producto ahora se reconocen por su código. Los registros guardados no se modificaron.');
           alertBox('Archivos cargados', msgs.join('<br><br>'));
         }).catch(function (err) { alertBox('Error', 'No se pudo guardar: ' + esc(err.message)); });
         return;
@@ -767,7 +799,12 @@
       readSheetRows(f).then(function (rows) {
         var head = rows.slice(0, 40).map(function (r) { return (r || []).map(function (c) { return C.cellText(c).toLowerCase(); }).join('|'); }).join('\n');
         var now = localStamp(new Date());
-        if (head.indexOf('código de barras') >= 0 || head.indexOf('codigo de barras') >= 0) {
+        if (C.isProductReport(rows)) {
+          var pr = C.parseProductRows(rows);
+          S.products = { items: pr.items, warnings: pr.warnings, fileName: f.name, loadedAt: now }; changed = true;
+          msgs.push('<b>Lista completa de productos</b> (' + esc(f.name) + '): ' + fmt(pr.items.length) + ' SKU, ' + fmt(pr.items.filter(function (x) { return !x.activo; }).length) + ' inactivos.' +
+            (S.template || S.stock ? '' : '<br><b class="bad-t">Falta cargar la plantilla de Toma de inventario.</b>'));
+        } else if (head.indexOf('código de barras') >= 0 || head.indexOf('codigo de barras') >= 0) {
           var p = C.parseBsaleRows(rows);
           S.stock = { meta: p.meta, items: p.items, warnings: p.warnings, fileName: f.name, loadedAt: now }; changed = true;
           var filt = (p.meta.Filtros || '').toLowerCase();
@@ -805,6 +842,8 @@
     parts.push(S.stock ? '✔ Planilla de stock: <b>' + esc(S.stock.fileName) + '</b> · ' + fmt(S.stock.items.length) + ' SKU · ' + fmt(S.stock.items.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades' +
       (S.stock.meta.Sucursal ? ' · ' + esc(S.stock.meta.Sucursal) : '') + (S.stock.meta.Filtros ? ' · Filtro: ' + esc(S.stock.meta.Filtros) : '') + ' · cargada ' + esc(S.stock.loadedAt)
       : 'Planilla de stock: no cargada (opcional).'); $('btnStockClear').classList.toggle('hidden', !S.stock);
+    parts.push(S.products ? '✔ Lista completa de productos: <b>' + esc(S.products.fileName) + '</b> · ' + fmt(S.products.items.length) + ' SKU · cargada ' + esc(S.products.loadedAt)
+      : 'Lista completa de productos: no cargada (recomendada).'); $('btnProductsClear').classList.toggle('hidden', !S.products);
     if (S.catalog) parts.push('Total para buscar: <b>' + fmt(S.catalog.items.length) + ' SKU</b>');
     $('catalogInfo').innerHTML = parts.join('<br>');
     var w = S.catalog ? S.catalog.warnings : [];
@@ -1038,7 +1077,7 @@
     };
     document.body.addEventListener('click', function (e) {
       var a = e.target.closest('[data-assign]'); if (a) { assignNotFound(a.dataset.assign); return; }
-      var m = e.target.closest('[data-move]'); if (m) { moveEvent(S.events.filter(function (x) { return x.id === m.dataset.move; })[0]); return; }
+      var m = e.target.closest('[data-move]'); if (m) { moveEvent(V().filter(function (x) { return x.id === m.dataset.move; })[0]); return; }
       var b = e.target.closest('[data-void]'); if (!b) return;
       var ev = S.events.filter(function (x) { return x.id === b.dataset.void; })[0];
       voidEvent(ev);
@@ -1049,6 +1088,9 @@
     $('btnExport').onclick = exportFinal;
     $('fileTemplate').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
     $('fileStock').onchange = function () { if (this.files.length) loadBsaleFiles(this.files); };
+    $('fileProducts').onchange = function () { if (this.files.length) { flash('Leyendo la lista de productos…', true); loadBsaleFiles(this.files); } };
+    $('btnProductsClear').onclick = function () { S.products = null; kvSet('products', null).then(function () { rebuildCatalog(); renderAll(); }); };
+    $('btnPending').onclick = exportPending;
     $('btnStockClear').onclick = function () { S.stock = null; kvSet('stock', null).then(function () { rebuildCatalog(); renderCatalogInfo(); updateStatus(); }); };
     $('btnPlacesExport').onclick = exportPlaces;
     $('filePlaces').onchange = function () { if (this.files[0]) importPlaces(this.files[0]); this.value = ''; };
@@ -1103,9 +1145,9 @@
     $('versionInfo').textContent = 'Versión ' + VERSION + ' · Los datos se guardan solo en este equipo.';
     openDB().then(function (d) {
       db = d;
-      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock'), kvGet('boxes')]);
+      return Promise.all([kvGet('template'), kvGet('places'), kvGet('place'), kvGet('settings'), kvGet('deviceId'), allEvents(), kvGet('stock'), kvGet('boxes'), kvGet('products')]);
     }).then(function (r) {
-      S.template = r[0] || null; S.stock = r[6] || null; S.boxes = r[7] || {}; rebuildCatalog();
+      S.template = r[0] || null; S.stock = r[6] || null; S.boxes = r[7] || {}; S.products = r[8] || null; rebuildCatalog();
       S.places = r[1] || []; S.place = r[2] || '';
       if (S.place && S.places.indexOf(S.place) < 0) S.place = '';
       if (r[3]) Object.keys(r[3]).forEach(function (k) { S.settings[k] = r[3][k]; });
@@ -1118,7 +1160,14 @@
     }).catch(function (err) {
       document.body.innerHTML = '<p style="padding:20px">No se pudo abrir el almacenamiento del navegador: ' + esc(err.message) + '. No uses modo incógnito.</p>';
     });
-    if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(function () {});
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      var hadVersion = !!navigator.serviceWorker.controller; // en la primera visita no hay nada que avisar
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (hadVersion) $('versionInfo').textContent = 'Hay una versión nueva lista. Cierra la app y ábrela otra vez para usarla (los registros se conservan).';
+        hadVersion = true;
+      });
+      navigator.serviceWorker.register('sw.js').then(function (r) { return r.update(); }).catch(function () {});
+    }
   }
   init();
 })();
