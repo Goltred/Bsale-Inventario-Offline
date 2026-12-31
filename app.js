@@ -664,6 +664,9 @@
   }
   function checkBeforeToma(next) {
     if (!S.catalog) { alertBox('Faltan archivos', 'Carga la plantilla de Toma de inventario de Bsale en Configuración.'); return; }
+    if (S.template && S.template.rows.some(function (r) { return !r.skuBsale; })) {
+      alertBox('Carga la plantilla otra vez', 'La plantilla se cargó con una versión anterior de la app, que quitaba los espacios de algunos SKU y Bsale podría no reconocerlos. Cárgala de nuevo en Ajustes; los registros no cambian.'); return;
+    }
     if (!S.template) { alertBox('Falta la plantilla', 'Para generar el archivo de carga necesito la plantilla de Toma de inventario de Bsale.'); return; }
     var T0 = T().bySku;
     var zeroed = S.catalog.items.filter(function (it) { return !T0[it.sku] && it.stock > 0; });
@@ -671,7 +674,7 @@
     var msgs = [];
     if ($('optAll').checked && zeroed.length) msgs.push('<b>' + fmt(zeroed.length) + ' SKU con stock en Bsale no fueron contados</b> y quedarán en <b>0</b> (suman ' + fmt(zeroed.reduce(function (a, it) { return a + it.stock; }, 0)) + ' unidades). Revisa la hoja "No contados" del informe.');
     if (nf) msgs.push('Hay <b>' + nf + ' productos no encontrados en Bsale</b>. Se incluyen al final del archivo marcados como "NO ENCONTRADO EN BSALE" (con el código leído como SKU, si hay). Bsale probablemente los rechace: créalos en Bsale o asígnalos a un SKU desde Resumen → Códigos no encontrados.');
-    var pend = C.pendingInBsale(S.index, V(), !!S.products).filter(function (r) { return r._key.indexOf('sku:') === 0; });
+    var pend = C.pendingInBsale(S.index, V(), !!S.products).filter(function (r) { return r._fuera && r._key.indexOf('sku:') === 0; });
     if (pend.length) msgs.push('<b class="bad-t">' + fmt(pend.length) + ' productos contados no están en la plantilla cargada</b> (' + fmt(pend.reduce(function (a, r) { return a + r.Unidades; }, 0)) + ' unidades). Van al final del archivo, marcados. Lo mejor es activarlos en Bsale (Resumen → Por activar o crear), descargar otra vez la plantilla, cargarla aquí y recién entonces generar el archivo.');
     if (!msgs.length) { next(); return; }
     openModal('<h2>Antes de descargar</h2><p>' + msgs.join('</p><p>') + '</p><div class="actions"><button class="ghost" id="tNo">Volver</button><button class="primary" id="tYes">Descargar igual</button></div>', function () {
@@ -749,7 +752,7 @@
   function rebuildCatalog() {
     S.learned = {};
     if (!S.template && !S.stock) { S.catalog = null; S.bySku = {}; S.index = C.buildIndex([]); totalsCache = null; return; }
-    var m = C.mergeCatalog(S.template, S.stock, S.products);
+    var m = C.mergeCatalog(S.template, S.stock, S.products ? { items: S.products.items, newer: !!S.template && S.products.loadedAt >= S.template.loadedAt } : null);
     S.catalog = { items: m.items, warnings: (S.stock ? S.stock.warnings : []).concat(S.template ? S.template.warnings : [], S.products ? S.products.warnings : [], m.warnings), meta: S.stock ? S.stock.meta : {} };
     S.bySku = {}; S.catalog.items.forEach(function (it) { S.bySku[it.sku] = it; });
     S.index = C.buildIndex(S.catalog.items); totalsCache = null;

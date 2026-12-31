@@ -7,6 +7,10 @@
     return String(code == null ? '' : code).replace(/\s+/g, '').toUpperCase();
   }
 
+  // SKU tal como está escrito en Bsale. Algunos tienen un espacio al medio o minúsculas: se busca y se cuenta con
+  // el código normalizado, pero todo archivo que vuelve a Bsale debe llevar el original.
+  function skuOut(it) { return it.skuBsale || it.sku; }
+
   // Código base: quita un sufijo "-algo" final (p.ej. 5907699491810-7 -> 5907699491810).
   function base(code) {
     var c = norm(code);
@@ -110,9 +114,9 @@
     function get(x, k) { return col[k] < 0 ? '' : cellText(x[col[k]]); }
     var bySku = {}, items = [], warnings = [];
     for (var i = 1; i < rows.length; i++) {
-      var x = rows[i] || [], sku = norm(unquote(get(x, 'sku')));
+      var x = rows[i] || [], raw = unquote(get(x, 'sku')).trim(), sku = norm(raw);
       if (!sku) { if (get(x, 'producto')) warnings.push('Producto sin SKU en la lista de productos: "' + get(x, 'producto') + '".'); continue; }
-      var it = { sku: sku, barcode: norm(unquote(get(x, 'barcode'))) || sku, producto: get(x, 'producto'), variante: get(x, 'variante'), tipo: get(x, 'tipo'), marca: get(x, 'marca'),
+      var it = { sku: sku, skuBsale: raw, barcode: norm(unquote(get(x, 'barcode'))) || sku, producto: get(x, 'producto'), variante: get(x, 'variante'), tipo: get(x, 'tipo'), marca: get(x, 'marca'),
         activo: get(x, 'estado').toLowerCase() !== 'inactivo' && get(x, 'estadoVar').toLowerCase() !== 'inactivo',
         control: get(x, 'control').toLowerCase() !== 'no', pack: /^pack/i.test(get(x, 'clase')) };
       var prev = bySku[sku];
@@ -231,11 +235,11 @@
     var out = [], seen = {}, warnings = [];
     for (var i = h + 1; i < rows.length; i++) {
       var x = rows[i] || [];
-      var sku = norm(unquote(x[map.sku]));
+      var raw = unquote(x[map.sku]).trim(), sku = norm(raw);
       if (!sku) continue;
       if (seen[sku]) { warnings.push('SKU repetido en la plantilla: ' + sku); continue; }
       seen[sku] = true;
-      out.push({ sku: sku, nombre: map.nombre >= 0 ? cellText(x[map.nombre]) : '' });
+      out.push({ sku: sku, skuBsale: raw, nombre: map.nombre >= 0 ? cellText(x[map.nombre]) : '' });
     }
     if (!out.length) throw new Error('La plantilla no tiene productos.');
     return { rows: out, warnings: warnings };
@@ -250,9 +254,11 @@
     (stock ? stock.items : []).forEach(function (it) { bySku[it.sku] = it; });
     if (template) {
       template.rows.forEach(function (t, i) {
-        var st = bySku[t.sku], d = st || inList[t.sku];
+        var st = bySku[t.sku], li = inList[t.sku], d = st || li;
+        // Si la lista de productos es más nueva que la plantilla, avisa lo que cambió desde entonces.
+        var cambio = !products || !products.newer ? '' : !li ? 'El SKU ya no existe' : listState(li) === 'Activo' ? '' : listState(li);
         items.push({
-          sku: t.sku, barcode: d ? d.barcode : t.sku,
+          sku: t.sku, skuBsale: t.skuBsale || (li ? li.skuBsale : t.sku), cambio: cambio, barcode: d ? d.barcode : t.sku,
           producto: d ? d.producto : t.nombre, variante: d ? d.variante : '',
           nombreBsale: t.nombre, marca: d ? d.marca : '', tipo: d ? d.tipo : '',
           stock: st ? st.stock : (stock ? 0 : null), porDespachar: st ? st.porDespachar : (stock ? 0 : null), enStock: !!st, orden: i
@@ -291,7 +297,7 @@
     index.items.forEach(function (it) { bySku[it.sku] = it; });
     activeEvents(events).forEach(function (e) {
       var it = e.sku ? bySku[e.sku] : null;
-      if (it && !it.soloLista) return;
+      if (it && !it.soloLista && !it.cambio) return;
       var k = e.sku ? 'sku:' + e.sku : 'nf:' + nfKey(e);
       var g = groups[k] = groups[k] || { it: it, e: e, unidades: 0, codigos: [], notas: [], sectores: [], equipos: [], key: k };
       function add(list, v) { if (v && list.indexOf(v) < 0) list.push(v); }
@@ -299,14 +305,19 @@
       if (!e.sku || e.reconocido) add(g.notas, e.nota);
     });
     function names(list) {
-      return list.slice(0, 3).map(function (x) { return x.producto + (x.variante ? ' ' + x.variante : '') + ' (SKU ' + x.sku + (x.soloLista ? ', ' + listState(x).toLowerCase() : '') + ')'; }).join(' | ') + (list.length > 3 ? ' | y otros' : '');
+      return list.slice(0, 3).map(function (x) { return x.producto + (x.variante ? ' ' + x.variante : '') + ' (SKU ' + skuOut(x) + (x.soloLista ? ', ' + listState(x).toLowerCase() : '') + ')'; }).join(' | ') + (list.length > 3 ? ' | y otros' : '');
     }
     return Object.keys(groups).map(function (k) {
       var g = groups[k], it = g.it, que, estado, sug = '';
       if (it) {
-        estado = listState(it);
+        estado = it.cambio || listState(it);
         que = estado === 'Inactivo' ? 'ACTIVAR' : estado === 'Activo' ? 'PLANTILLA NUEVA' : 'REVISAR';
         if (que === 'REVISAR') sug = 'La toma de inventario no incluye productos sin control de stock';
+        if (it.cambio) sug = 'Está en la plantilla cargada, pero cambió en Bsale después';
+        if (estado === 'El SKU ya no existe') {
+          var otros = searchText(index, it.producto + ' ' + it.variante, 5).filter(function (x) { return x !== it; });
+          if (otros.length) sug += '. Podría ser: ' + names(otros);
+        }
         if (que === 'PLANTILLA NUEVA') sug = 'Ya está activo: aparecerá al descargar otra vez la plantilla';
       } else if (g.e.sku) {
         que = 'REVISAR'; estado = hasList ? 'El SKU ya no existe' : 'No está en la plantilla';
@@ -319,8 +330,8 @@
         var opts = r.options.length ? r.options : g.notas.length ? searchText(index, g.notas[g.notas.length - 1], 4) : [];
         if (opts.length) sug = (multi ? '' : 'Antes de crear, revisa si es: ') + names(opts);
       }
-      return { 'Qué hacer': que, 'SKU en Bsale': it ? it.sku : g.e.sku || '', 'Código leído': g.codigos.join(', '), 'Producto': it ? it.producto : g.e.sku ? g.e.producto : g.notas.join(' | '),
-        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k };
+      return { 'Qué hacer': que, 'SKU en Bsale': it ? skuOut(it) : g.e.sku || '', 'Código leído': g.codigos.join(', '), 'Producto': it ? it.producto : g.e.sku ? g.e.producto : g.notas.join(' | '),
+        'Variante': it ? it.variante : g.e.variante || '', 'Nota del conteo': it ? g.notas.join(' | ') : '', 'Unidades': g.unidades, 'Estado en Bsale': estado, 'Sugerencia': sug, 'Sectores': g.sectores.join(', '), 'Equipos': g.equipos.join(', '), _key: k, _fuera: !it || !!it.soloLista };
     }).sort(function (a, b) { return order.indexOf(a['Qué hacer']) - order.indexOf(b['Qué hacer']) || (a.Producto < b.Producto ? -1 : a.Producto > b.Producto ? 1 : 0); });
   }
 
@@ -330,11 +341,11 @@
     items.slice().sort(function (a, b) { return a.orden - b.orden; }).forEach(function (it) {
       var c = t.bySku[it.sku]; known[it.sku] = true;
       if (it.soloLista) { // no está en la plantilla: solo si se contó, al final y marcado
-        if (c) extra.push({ sku: it.sku, nombre: (listState(it) === 'Activo' ? 'FALTA EN LA PLANTILLA' : listState(it).toUpperCase() + ' EN BSALE') + ': ' + it.nombreBsale, cantidad: c.total, contado: true, noEncontrado: true });
+        if (c) extra.push({ sku: skuOut(it), nombre: (listState(it) === 'Activo' ? 'FALTA EN LA PLANTILLA' : listState(it).toUpperCase() + ' EN BSALE') + ': ' + it.nombreBsale, cantidad: c.total, contado: true, noEncontrado: true });
         return;
       }
       if (!c && opts && opts.soloContados) return;
-      out.push({ sku: it.sku, nombre: it.nombreBsale || (it.producto + (it.variante ? ' ' + it.variante : '')), cantidad: c ? c.total : 0, contado: !!c });
+      out.push({ sku: skuOut(it), nombre: it.nombreBsale || (it.producto + (it.variante ? ' ' + it.variante : '')), cantidad: c ? c.total : 0, contado: !!c });
     });
     out = out.concat(extra);
     // SKU contados que no están en ningún archivo cargado: tampoco se omiten.
@@ -403,7 +414,7 @@
       }
       return r;
     }).sort(function (a, b) { return order[a.tipo] - order[b.tipo] || (a.producto < b.producto ? -1 : a.producto > b.producto ? 1 : 0); }).map(function (r) {
-      return { 'SKU en Bsale': r.sku, 'Código leído': r.codigo, 'Producto': r.producto, 'Variante': r.variante, 'Unidades': r.unidades, 'Registros': r.registros,
+      return { 'SKU en Bsale': bySku[r.sku] ? skuOut(bySku[r.sku]) : r.sku, 'Código leído': r.codigo, 'Producto': r.producto, 'Variante': r.variante, 'Unidades': r.unidades, 'Registros': r.registros,
         'Diferencia de código': DIF[r.tipo], 'Revisar': r.avisos.join('. '), 'Sectores': r.sectores.join(', '), 'Equipos': r.equipos.join(', '), _tipo: r.tipo };
     });
   }
@@ -501,16 +512,16 @@
       if (it.soloLista && !c) return; // la lista completa no agrega "no contados"
       var contado = c ? c.total : 0;
       var row = {
-        'SKU': it.sku, 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante,
+        'SKU': skuOut(it), 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante,
         'Stock Bsale': it.stock == null ? '' : it.stock, 'Por despachar': it.porDespachar == null ? '' : it.porDespachar, 'Contado': contado,
         'Diferencia': it.stock == null ? '' : contado - it.stock, 'Estado': !c ? 'NO CONTADO' : it.soloLista ? 'Contado, fuera de la plantilla (' + listState(it).toLowerCase() + ')' : 'Contado'
       };
       placeNames.forEach(function (p) { row[p] = c && c.porLugar[p] ? c.porLugar[p] : 0; });
       resumen.push(row);
-      if (c) subir.push({ 'SKU': it.sku, 'Cantidad': contado });
+      if (c) subir.push({ 'SKU': skuOut(it), 'Cantidad': contado });
       else {
-        noContados.push({ 'SKU': it.sku, 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante, 'Stock Bsale': it.stock == null ? '' : it.stock, 'Por despachar': it.porDespachar == null ? '' : it.porDespachar });
-        if (opts.noContadosEnCero) subir.push({ 'SKU': it.sku, 'Cantidad': 0 });
+        noContados.push({ 'SKU': skuOut(it), 'Código de barras': it.barcode, 'Producto': it.producto, 'Variante': it.variante, 'Stock Bsale': it.stock == null ? '' : it.stock, 'Por despachar': it.porDespachar == null ? '' : it.porDespachar });
+        if (opts.noContadosEnCero) subir.push({ 'SKU': skuOut(it), 'Cantidad': 0 });
       }
     });
     // SKU contados que no están en el catálogo cargado (p.ej. catálogo cambiado después).
